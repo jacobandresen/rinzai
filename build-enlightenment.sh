@@ -7,6 +7,8 @@ PREFIX="${PREFIX:-$ROOT/install}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
 JOBS="${JOBS:-$(nproc)}"
 REF="${REF:-master}"
+EFL_URL="${EFL_URL:-https://github.com/jacobandresen/efl.git}"
+EFL_REF="${EFL_REF:-fix/ecore-drm2-clear-stale-hw-cursor}"
 INSTALL_DEPS=1
 RUN_TEST=1
 FETCH=1
@@ -34,7 +36,8 @@ Options:
   --no-install    Do not ask about installing on this machine
   -h, --help      Show this help
 
-Environment: PREFIX, SRC_DIR, BUILD_DIR, JOBS, REF, SYSTEM_PREFIX
+Environment: PREFIX, SRC_DIR, BUILD_DIR, JOBS, REF, EFL_URL, EFL_REF,
+             SYSTEM_PREFIX
 EOF
 }
 
@@ -76,9 +79,15 @@ meson_setup() {
       rm -rf "$build"
     fi
   fi
-  if [[ -f "$build/meson-private/coredata.dat" ]]; then
+  if [[ -f "$build/meson-private/coredata.dat" ]] \
+    && ! grep -a -qF "$build/meson-private" "$build/meson-private/coredata.dat"; then
+    echo "Build dir $build contains stale Meson paths; recreating it" >&2
+    rm -rf "$build"
+  fi
+  if [[ -f "$build/meson-private/coredata.dat" && -d "$build/meson-private" ]]; then
     meson setup --reconfigure "$@" "$build" "$src"
   else
+    [[ -d "$build" ]] && rm -rf "$build"
     meson setup "$@" "$build" "$src"
   fi
 }
@@ -113,22 +122,22 @@ for tool in git meson ninja pkg-config; do
 done
 
 clone_or_update() {
-  local url="$1" dir="$2"
+  local url="$1" dir="$2" ref="$3"
   if [[ -d "$dir/.git" ]]; then
-    git -C "$dir" fetch --quiet origin "$REF"
-    git -C "$dir" checkout --quiet "$REF"
-    git -C "$dir" pull --ff-only --quiet origin "$REF"
+    git -C "$dir" remote set-url origin "$url"
+    git -C "$dir" fetch --quiet origin "$ref"
+    git -C "$dir" checkout --quiet -B "$ref" FETCH_HEAD
   else
     mkdir -p "$(dirname "$dir")"
-    git clone --branch "$REF" --single-branch "$url" "$dir"
+    git clone --branch "$ref" --single-branch "$url" "$dir"
   fi
 }
 
 mkdir -p "$SRC_DIR" "$BUILD_DIR"
 mkdir -p "$PREFIX" 2>/dev/null || as_root mkdir -p "$PREFIX"
 if [[ "$FETCH" == 1 ]]; then
-  clone_or_update https://github.com/Enlightenment/efl.git "$SRC_DIR/efl"
-  clone_or_update https://github.com/Enlightenment/enlightenment.git "$SRC_DIR/enlightenment"
+  clone_or_update "$EFL_URL" "$SRC_DIR/efl" "$EFL_REF"
+  clone_or_update https://github.com/Enlightenment/enlightenment.git "$SRC_DIR/enlightenment" "$REF"
 fi
 for project in efl enlightenment; do
   [[ -f "$SRC_DIR/$project/meson.build" ]] || { echo "Missing source tree: $SRC_DIR/$project" >&2; exit 1; }

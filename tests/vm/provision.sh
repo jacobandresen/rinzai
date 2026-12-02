@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside the Ubuntu test VM as root. Installs runtime packages, builds
 # EFL + Enlightenment with the same build script as the host, configures the
-# Danish locale/keyboard, and arranges for user "e" to auto-login on tty1
-# straight into an Enlightenment Wayland (DRM) session.
+# Danish locale/keyboard, and optionally tests the GDM-to-Enlightenment
+# DRM-master transition.
 set -Eeuo pipefail
 trap 'echo "provision: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -10,6 +10,7 @@ USER_NAME=e
 HOME_DIR=/home/$USER_NAME
 # Root-owned like a real install: enlightenment_system must stay setuid root.
 PREFIX=/opt/enlightenment
+GDM_MODE="${GDM_MODE:-0}"
 export DEBIAN_FRONTEND=noninteractive
 
 [[ $EUID -eq 0 ]] || { echo "provision.sh must run as root" >&2; exit 1; }
@@ -24,6 +25,22 @@ apt_get update
 apt_get install -y --no-install-recommends \
   locales keyboard-configuration console-setup vim terminology chromium \
   libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core dbus-user-session git sudo
+if [[ "$GDM_MODE" == 1 ]]; then
+  apt_get install -y --no-install-recommends gdm3
+  printf 'e:rinzai\n' | chpasswd
+  cat >/etc/gdm3/custom.conf <<'EOF'
+[daemon]
+WaylandEnable=true
+AutomaticLoginEnable=true
+AutomaticLogin=e
+DefaultSession=enlightenment-wayland.desktop
+EOF
+  install -d /var/lib/AccountsService/users
+  cat >/var/lib/AccountsService/users/e <<'EOF'
+[User]
+Session=enlightenment-wayland
+EOF
+fi
 
 echo "== configuring Danish locale and keyboard"
 sed -i 's/^# *\(da_DK.UTF-8 UTF-8\)/\1/' /etc/locale.gen
@@ -63,6 +80,22 @@ else
 fi
 [[ -x $PREFIX/bin/enlightenment_start ]] || { echo "enlightenment_start was not installed" >&2; exit 1; }
 ls "$PREFIX"/lib/x86_64-linux-gnu/enlightenment/modules/wl_drm/*/module.so >/dev/null
+if [[ "$GDM_MODE" == 1 ]]; then
+  cat >/usr/local/bin/rinzai-enlightenment-wayland <<EOF
+#!/bin/sh
+export LD_LIBRARY_PATH=$PREFIX/lib/x86_64-linux-gnu:$PREFIX/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
+echo "=== enlightenment session start \$(date -Is) session=\${XDG_SESSION_ID:-none}" >>"\$HOME/wayland.log"
+exec $PREFIX/bin/enlightenment_start -profile standard >>"\$HOME/wayland.log" 2>&1
+EOF
+  chmod 755 /usr/local/bin/rinzai-enlightenment-wayland
+  install -D -m 644 \
+    "$PREFIX/share/wayland-sessions/enlightenment-wayland.desktop" \
+    /usr/share/wayland-sessions/enlightenment-wayland.desktop
+  sed -i \
+    -e 's|^TryExec=.*$|TryExec=/usr/local/bin/rinzai-enlightenment-wayland|' \
+    -e 's|^Exec=.*$|Exec=/usr/local/bin/rinzai-enlightenment-wayland|' \
+    /usr/share/wayland-sessions/enlightenment-wayland.desktop
+fi
 for f in "$PREFIX"/lib/x86_64-linux-gnu/enlightenment/utils/enlightenment_{system,sys,ckpasswd}; do
   [[ -u $f && $(stat -c %u "$f") == 0 ]] || { echo "$f is not setuid root" >&2; exit 1; }
 done
@@ -90,11 +123,17 @@ fi
 EOF
 
 install -d /etc/systemd/system/getty@tty1.service.d
+if [[ "$GDM_MODE" == 1 ]]; then
+  rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+  systemctl enable gdm3
+  systemctl set-default graphical.target
+else
 cat >/etc/systemd/system/getty@tty1.service.d/autologin.conf <<EOF
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $USER_NAME --noclear %I \$TERM
 EOF
+fi
 
 # Fresh E config every provision: skip the first-run wizard via -profile
 # standard and use Danish as E's language.

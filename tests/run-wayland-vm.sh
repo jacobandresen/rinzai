@@ -10,6 +10,7 @@
 #   VM_MEMORY/VM_CPUS guest resources (default: 4096 MiB / nproc)
 #   REBUILD=1         discard the guest disk and provision from scratch
 #   KEEP_VM=1         leave the VM running afterwards (ssh -p $SSH_PORT e@127.0.0.1)
+#   GDM=1             boot through GDM, then log into Enlightenment
 #   BOOT_TIMEOUT, PROVISION_TIMEOUT, SESSION_TIMEOUT (seconds)
 #   SCREEN            guest display size (default: 1280x800)
 set -Eeuo pipefail
@@ -34,6 +35,7 @@ VM_MEMORY="${VM_MEMORY:-4096}"
 VM_CPUS="${VM_CPUS:-$(nproc)}"
 REBUILD="${REBUILD:-0}"
 KEEP_VM="${KEEP_VM:-0}"
+GDM="${GDM:-0}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}"
 PROVISION_TIMEOUT="${PROVISION_TIMEOUT:-5400}"
 SESSION_TIMEOUT="${SESSION_TIMEOUT:-180}"
@@ -212,13 +214,17 @@ if [[ "$(guest 'cat ~/sources/.source-id 2>/dev/null' || true)" != "$source_id" 
 fi
 to_guest "$ROOT/build-enlightenment.sh" "$ROOT/sit.sh" "$TESTS/vm/provision.sh" /home/e/
 log "provisioning guest (log: $ARTIFACTS/provision.log)"
-if ! guest "sudo timeout $PROVISION_TIMEOUT bash ~/provision.sh" >"$ARTIFACTS/provision.log" 2>&1; then
+if ! guest "sudo env GDM_MODE=$GDM timeout $PROVISION_TIMEOUT bash ~/provision.sh" >"$ARTIFACTS/provision.log" 2>&1; then
   tail -n 40 "$ARTIFACTS/provision.log" >&2
   fail "guest provisioning failed"
 fi
 
 # --------------------------------------------- reboot into the E session
-log "rebooting into the autologin Enlightenment session"
+if [[ "$GDM" == 1 ]]; then
+  log "rebooting into GDM"
+else
+  log "rebooting into the autologin Enlightenment session"
+fi
 boot_id="$(guest cat /proc/sys/kernel/random/boot_id)"
 guest 'sudo systemctl reboot' || true
 deadline=$((SECONDS + BOOT_TIMEOUT))
@@ -227,6 +233,12 @@ until new_id="$(guest cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [[ "$
   ((SECONDS < deadline)) || fail "guest did not come back after reboot"
   sleep 3
 done
+
+if [[ "$GDM" == 1 ]]; then
+  log "waiting for GDM to start Enlightenment"
+  sleep 5
+  python3 "$TESTS/vm/qmp.py" "$QMP_SOCK" screendump "$ARTIFACTS/gdm-login.ppm"
+fi
 
 log "waiting for the Wayland compositor"
 deadline=$((SECONDS + SESSION_TIMEOUT))
@@ -247,6 +259,18 @@ for _ in {1..30}; do
   mv "$cur" "$prev"
 done
 rm -f "$prev" "$cur"
+
+if [[ "$GDM" == 1 ]]; then
+  python3 "$TESTS/vm/qmp.py" "$QMP_SOCK" screendump "$ARTIFACTS/cursor-before.ppm"
+  python3 "$TESTS/vm/qmp.py" "$QMP_SOCK" move 0.2 0.2
+  sleep 1
+  python3 "$TESTS/vm/qmp.py" "$QMP_SOCK" screendump "$ARTIFACTS/cursor-after.ppm"
+  python3 "$TESTS/vm/cursor-test.py" \
+    "$ARTIFACTS/cursor-before.ppm" "$ARTIFACTS/cursor-after.ppm" 640 400 24 0.01 \
+    || fail "stale hardware cursor remained at the pre-login pointer position"
+  log "GDM cursor regression test passed."
+  exit 0
+fi
 
 # ---------------------------------------------------------------- UI tests
 export VM_DIR SSH_PORT QMP_SOCK ARTIFACTS

@@ -3,8 +3,10 @@
 *Rinzai is the Zen school of sudden enlightenment. This repo is the build
 variety.*
 
-rinzai builds the [Enlightenment](https://www.enlightenment.org) desktop and
-its EFL toolkit from upstream Git on Ubuntu, with Wayland enabled. It then
+Rinzai builds the [Enlightenment](https://www.enlightenment.org) desktop and
+its EFL toolkit from Git on Ubuntu, with Wayland enabled. EFL is fetched from
+the [`fix/ecore-drm2-clear-stale-hw-cursor`](https://github.com/jacobandresen/efl/tree/fix/ecore-drm2-clear-stale-hw-cursor)
+branch so the hardware-cursor fix is included from a clean checkout. It then
 **proves the result works**: it boots a VM running your Ubuntu release, logs
 into a real Wayland session and drives it like a person would.
 
@@ -94,6 +96,12 @@ Options: `KEEP_VM=1` leaves the VM running so you can log in.
 `REBUILD=1` starts from a fresh disk. `SCREEN`, `VM_CPUS` and `VM_MEMORY`
 are also available. Logs and screenshots go to `.vm/artifacts/`. A run takes
 about 2 minutes, or about 10 minutes when it rebuilds from scratch.
+
+To reproduce the stale hardware-cursor transition from a graphical login
+manager, run `GDM=1 REBUILD=1 tests/run-wayland-vm.sh`. The guest installs GDM,
+boots to its login screen, logs user `e` into Enlightenment through it, and
+checks that the login cursor is cleared after the DRM handoff. This focused
+mode stops after the cursor check; the normal tty mode runs the full UI suite.
 
 ## Lessons the tests taught us
 
