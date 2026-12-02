@@ -1,0 +1,23 @@
+# Upstream checkouts, build trees and the installed prefix (binaries, libs)
+/sources/
+/build/
+/install/
+
+# VM test state: disk images, keys, sockets, logs, raw screenshots
+/.vm/
+
+# Compiled / generated files
+*.o
+*.a
+*.so
+*.so.*
+*.edj
+*.eo.c
+*.eo.h
+*.eot.h
+*.ppm
+__pycache__/
+*.pyc
+
+# Long-form research notes (summarised in README.md)
+/BUILD-REPORT.md
