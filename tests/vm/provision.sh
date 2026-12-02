@@ -22,7 +22,7 @@ apt_get() {
 echo "== installing runtime packages"
 apt_get update
 apt_get install -y --no-install-recommends \
-  locales keyboard-configuration console-setup vim terminology \
+  locales keyboard-configuration console-setup vim terminology chromium \
   libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core dbus-user-session git sudo
 
 echo "== configuring Danish locale and keyboard"
@@ -39,7 +39,8 @@ BACKSPACE="guess"
 EOF
 
 echo "== building EFL and Enlightenment"
-stamp_value="$(cat "$HOME_DIR/sources/.source-id" "$HOME_DIR/build-enlightenment.sh" | sha256sum | cut -d' ' -f1)"
+stamp_value="$(cat "$HOME_DIR/sources/.source-id" "$HOME_DIR/build-enlightenment.sh" \
+  "$HOME_DIR/sit.sh" | sha256sum | cut -d' ' -f1)"
 if [[ -x $PREFIX/bin/enlightenment_start && "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" == "$stamp_value" ]]; then
   echo "build is up to date ($stamp_value)"
 else
@@ -96,22 +97,12 @@ ExecStart=-/sbin/agetty --autologin $USER_NAME --noclear %I \$TERM
 EOF
 
 # Fresh E config every provision: skip the first-run wizard via -profile
-# standard, use Danish as E's language and seed the favourites menu (desktop right-click) with Terminology.
+# standard and use Danish as E's language.
 rm -rf "$HOME_DIR/.e" "$HOME_DIR/.config/terminology" "$HOME_DIR/wayland.log"
-install -d "$HOME_DIR/.e/e/applications/menu"
-cat >"$HOME_DIR/.e/e/applications/menu/favorite.menu" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN" "http://standards.freedesktop.org/menu-spec/menu-1.0.dtd">
-<Menu>
-  <Name>Favorites</Name>
-  <DefaultAppDirs/>
-  <DefaultDirectoryDirs/>
-  <Include>
-    <Filename>terminology.desktop</Filename>
-  </Include>
-</Menu>
-EOF
-test -f /usr/share/applications/terminology.desktop
+sudo -u "$USER_NAME" -H bash "$HOME_DIR/sit.sh"
+grep -q '<Filename>terminology.desktop</Filename>' "$HOME_DIR/.e/e/applications/menu/favorite.menu"
+grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' \
+  "$HOME_DIR/.e/e/applications/menu/favorite.menu"
 
 # The standard profile hard-codes language "en_US.UTF-8" (exported as LANG to
 # every application E launches) and a "us" keyboard layout (which overrides

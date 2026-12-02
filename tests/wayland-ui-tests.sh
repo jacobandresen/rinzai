@@ -79,8 +79,29 @@ no_terminal() { guest '! pgrep -u e -x terminology'; }
 has_terminal() { guest 'pgrep -u e -x terminology'; }
 terminal_shell_ready() { guest 'p=$(pgrep -u e -x terminology | head -n1) && pgrep -u e -P "$p" -x bash'; }
 
+test_sit_menu_config() {
+  local menu
+  menu="$(guest 'cat ~/.e/e/applications/menu/favorite.menu')" \
+    || die "sit.sh did not create the application menu" || return 1
+  [[ "$(grep -c '<Filename>' <<<"$menu")" == 2 ]] \
+    || die "application menu does not contain exactly two applications" || return 1
+  grep -q '<Filename>terminology.desktop</Filename>' <<<"$menu" \
+    || die "application menu does not contain Terminology" || return 1
+  grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' <<<"$menu" \
+    || die "application menu does not contain Chromium" || return 1
+  grep -q '<Filename>[^<]*</Filename>' <<<"$menu" \
+    || die "application menu contains no application entries" || return 1
+  guest 'test -f /usr/share/applications/terminology.desktop' \
+    || die "Terminology desktop entry is missing" || return 1
+  guest 'test -f /usr/share/applications/chromium.desktop ||
+    test -f /usr/share/applications/chromium-browser.desktop ||
+    test -f /usr/share/applications/chromium_chromium.desktop ||
+    test -f /usr/share/applications/google-chrome.desktop' \
+    || die "Chromium desktop entry is missing" || return 1
+}
+
 # Opens the desktop favourites menu (right-click on the background) and
-# launches its only entry, Terminology.
+# launches its first entry, Terminology.
 open_terminal_via_menu() {
   local tag="$1"
   shot "$tag-before-menu"
@@ -253,6 +274,7 @@ run_test() {
 
 run_test test_compositor_running
 run_test test_danish_locale_and_keyboard_config test_compositor_running
+run_test test_sit_menu_config test_compositor_running
 run_test test_menu_opens_and_closes test_compositor_running
 run_test test_menu_launches_terminal test_compositor_running
 run_test test_vim_hello_world test_menu_launches_terminal

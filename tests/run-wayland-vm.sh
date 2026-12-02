@@ -210,7 +210,7 @@ if [[ "$(guest 'cat ~/sources/.source-id 2>/dev/null' || true)" != "$source_id" 
   guest "rm -rf ~/sources && mkdir -p ~/sources && tar -C ~/sources -xzf /tmp/efl.tar.gz && tar -C ~/sources -xzf /tmp/enlightenment.tar.gz && rm /tmp/*.tar.gz && printf '%s\n' '$source_id' >~/sources/.source-id"
   rm -f "$VM_DIR/efl.tar.gz" "$VM_DIR/enlightenment.tar.gz"
 fi
-to_guest "$ROOT/build-enlightenment.sh" "$TESTS/vm/provision.sh" /home/e/
+to_guest "$ROOT/build-enlightenment.sh" "$ROOT/sit.sh" "$TESTS/vm/provision.sh" /home/e/
 log "provisioning guest (log: $ARTIFACTS/provision.log)"
 if ! guest "sudo timeout $PROVISION_TIMEOUT bash ~/provision.sh" >"$ARTIFACTS/provision.log" 2>&1; then
   tail -n 40 "$ARTIFACTS/provision.log" >&2

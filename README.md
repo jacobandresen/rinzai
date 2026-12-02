@@ -8,7 +8,7 @@ its EFL toolkit from upstream Git on Ubuntu, with Wayland enabled. It then
 **proves the result works**: it boots a VM running your Ubuntu release, logs
 into a real Wayland session and drives it like a person would.
 
-| The menu launches a console | Vim saves `Hello world` | Danish keyboard: `æøå ÆØÅ` |
+| The menu offers Terminology and Chromium | Vim saves `Hello world` | Danish keyboard: `æøå ÆØÅ` |
 |---|---|---|
 | ![Desktop menu with Terminology](docs/screenshots/menu-open.png) | ![Vim editing helloworld.txt](docs/screenshots/vim-helloworld.png) | ![Vim with Danish characters](docs/screenshots/vim-dansk.png) |
 
@@ -19,6 +19,7 @@ flag in the shelf and the Wayland "W" in the corner.</sub>
 
 ```sh
 ./build-enlightenment.sh          # apt deps + fetch + build + Xvfb smoke test
+./sit.sh                          # keep only Terminology and Chromium in E's app menu
 ./tests/test-wayland-build.sh     # static checks: Wayland/DRM enabled, setuid helpers, translations
 ./tests/run-wayland-vm.sh         # the real thing: Wayland session in a VM + UI tests
 ```
@@ -27,6 +28,12 @@ Everything lands in `sources/`, `build/` and `install/` inside this folder.
 Your desktop is left untouched. Re-runs are incremental. Use
 `--no-deps`, `--no-fetch` and `--no-test` to skip steps. You need `sudo`,
 because apt and `meson install` run as root.
+
+### Menu
+
+Run `./sit.sh` as the session user to limit Enlightenment's application menu
+to Terminology and Chromium. Settings, Logout, and Shutdown remain available
+in Enlightenment's main menu. Restart Enlightenment or log in again afterward.
 
 ### Install it for real
 
