@@ -5,6 +5,7 @@
 
 # VM test state: disk images, keys, sockets, logs, raw screenshots
 /.vm/
+/.vm-arch/
 
 # Compiled / generated files
 *.o
