@@ -49,10 +49,12 @@ check "installed EFL provides ecore-wl2, ecore-drm2 and elput" \
 check "enlightenment_start is installed and executable" test -x "$PREFIX/bin/enlightenment_start"
 check "Wayland DRM backend module (wl_drm) is installed" \
   bash -c 'compgen -G "$1/lib/*/enlightenment/modules/wl_drm/*/module.so" || compgen -G "$1/lib/enlightenment/modules/wl_drm/*/module.so"' _ "$PREFIX"
+check "wl_drm module has Wayland watermark removed" \
+  bash -c 'so="$(find "$1/lib" -maxdepth 5 -path "*/enlightenment/modules/wl_drm/*/module.so" -print -quit)"; [[ -n "$so" ]] && ! grep -a -q "__e_wl_watermark" "$so"' _ "$PREFIX"
 check "Wayland desktop shell module is installed" \
   bash -c 'compgen -G "$1/lib/*/enlightenment/modules/wl_desktop_shell/*/module.so" || compgen -G "$1/lib/enlightenment/modules/wl_desktop_shell/*/module.so"' _ "$PREFIX"
 check "privileged helpers are setuid root (enlightenment_system, _sys, _ckpasswd)" \
-  bash -c 'for f in "$1"/lib/*/enlightenment/utils/enlightenment_{system,sys,ckpasswd}; do [[ -u $f && $(stat -c %u "$f") == 0 ]] || exit 1; done' _ "$PREFIX"
+  bash -c 'dir="$(find "$1/lib" -maxdepth 3 -type d -path "*/enlightenment/utils" -print -quit)"; [[ -n "$dir" ]] || exit 1; for f in "$dir"/enlightenment_{system,sys,ckpasswd}; do [[ -u $f && $(stat -c %u "$f") == 0 ]] || exit 1; done' _ "$PREFIX"
 check "Danish translations for EFL and Enlightenment are installed" \
   test -s "$PREFIX/share/locale/da/LC_MESSAGES/enlightenment.mo" -a -s "$PREFIX/share/locale/da/LC_MESSAGES/efl.mo"
 check "enlightenment binary links against the local ecore-wl2" \

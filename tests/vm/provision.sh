@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs inside the Ubuntu test VM as root. Installs runtime packages, builds
-# EFL + Enlightenment with the same build script as the host, configures the
-# Danish locale/keyboard, and optionally tests the GDM-to-Enlightenment
+# Runs inside the Ubuntu or Arch test VM as root. Installs runtime packages,
+# builds EFL + Enlightenment with the same build script as the host, configures
+# the Danish locale/keyboard, and optionally tests the GDM-to-Enlightenment
 # DRM-master transition.
 set -Eeuo pipefail
 trap 'echo "provision: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -21,14 +21,28 @@ apt_get() {
 }
 
 echo "== installing runtime packages"
-apt_get update
-apt_get install -y --no-install-recommends \
-  locales keyboard-configuration console-setup vim terminology chromium \
-  libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core dbus-user-session git sudo
+if command -v apt-get >/dev/null; then
+  GDM_SERVICE=gdm3
+  GDM_CONF=/etc/gdm3/custom.conf
+  apt_get update
+  apt_get install -y --no-install-recommends \
+    locales keyboard-configuration console-setup vim terminology chromium \
+    libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core dbus-user-session git sudo
+  [[ "$GDM_MODE" == 1 ]] && apt_get install -y --no-install-recommends gdm3
+elif command -v pacman >/dev/null; then
+  GDM_SERVICE=gdm
+  GDM_CONF=/etc/gdm/custom.conf
+  pacman -Syu --needed --noconfirm \
+    vim terminology chromium mesa ttf-dejavu dbus git sudo xorg-xkbcomp
+  [[ "$GDM_MODE" == 1 ]] && pacman -S --needed --noconfirm gdm accountsservice
+else
+  echo "Unsupported package manager (expected apt-get or pacman)" >&2
+  exit 1
+fi
 if [[ "$GDM_MODE" == 1 ]]; then
-  apt_get install -y --no-install-recommends gdm3
   printf 'e:rinzai\n' | chpasswd
-  cat >/etc/gdm3/custom.conf <<'EOF'
+  install -d "$(dirname "$GDM_CONF")"
+  cat >"$GDM_CONF" <<'EOF'
 [daemon]
 WaylandEnable=true
 AutomaticLoginEnable=true
@@ -46,44 +60,59 @@ echo "== configuring Danish locale and keyboard"
 sed -i 's/^# *\(da_DK.UTF-8 UTF-8\)/\1/' /etc/locale.gen
 grep -q '^da_DK.UTF-8 UTF-8' /etc/locale.gen || echo 'da_DK.UTF-8 UTF-8' >>/etc/locale.gen
 locale-gen
-update-locale LANG=da_DK.UTF-8 LANGUAGE=da:en
-cat >/etc/default/keyboard <<'EOF'
+if command -v update-locale >/dev/null; then
+  update-locale LANG=da_DK.UTF-8 LANGUAGE=da:en
+  cat >/etc/default/keyboard <<'EOF'
 XKBMODEL="pc105"
 XKBLAYOUT="dk"
 XKBVARIANT=""
 XKBOPTIONS=""
 BACKSPACE="guess"
 EOF
+else
+  printf 'LANG=da_DK.UTF-8\nLANGUAGE=da:en\n' >/etc/locale.conf
+  printf 'KEYMAP=dk\n' >/etc/vconsole.conf
+fi
 
 echo "== building EFL and Enlightenment"
-stamp_value="$(cat "$HOME_DIR/sources/.source-id" "$HOME_DIR/build-enlightenment.sh" \
-  "$HOME_DIR/sit.sh" | sha256sum | cut -d' ' -f1)"
+efl_stamp="$(cat "$HOME_DIR/sources/.efl-id" "$HOME_DIR/build-enlightenment.sh" | sha256sum | cut -d' ' -f1)"
+stamp_value="$(cat "$HOME_DIR/sources/.efl-id" "$HOME_DIR/sources/.enlightenment-id" \
+  "$HOME_DIR/build-enlightenment.sh" "$HOME_DIR/sit.sh" | sha256sum | cut -d' ' -f1)"
 if [[ -x $PREFIX/bin/enlightenment_start && "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" == "$stamp_value" ]]; then
   echo "build is up to date ($stamp_value)"
 else
   chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR"
   build() {
     sudo -u "$USER_NAME" -H env PREFIX="$PREFIX" SRC_DIR="$HOME_DIR/sources" BUILD_DIR="$HOME_DIR/build" \
-      bash "$HOME_DIR/build-enlightenment.sh" --no-fetch --no-test --no-install
+      bash "$HOME_DIR/build-enlightenment.sh" --no-fetch --no-test --no-install "$@"
   }
+  rm -rf "$HOME_DIR/install"  # prefix used by older harness versions
+  build_args=() clean_dir="$HOME_DIR/build"
+  if [[ "$(cat "$HOME_DIR/.efl-build-stamp" 2>/dev/null)" == "$efl_stamp" ]] \
+    && { [[ -f "$PREFIX/lib/x86_64-linux-gnu/pkgconfig/ecore-wl2.pc" ]] || [[ -f "$PREFIX/lib/pkgconfig/ecore-wl2.pc" ]]; }; then
+    build_args=(--no-deps --enlightenment-only)
+    clean_dir="$HOME_DIR/build/enlightenment"
+  fi
   # An incremental build can fail on a build tree damaged by an earlier
   # unclean VM shutdown; fall back to one clean build before giving up.
-  rm -rf "$HOME_DIR/install"  # prefix used by older harness versions
-  if ! build; then
+  if ! build "${build_args[@]}"; then
     echo "incremental build failed; retrying from a clean build directory" >&2
-    rm -rf "$HOME_DIR/build"
-    build
+    rm -rf "$clean_dir"
+    build "${build_args[@]}"
   fi
   sync
+  echo "$efl_stamp" >"$HOME_DIR/.efl-build-stamp"
   echo "$stamp_value" >"$HOME_DIR/.build-stamp"
   sync
 fi
 [[ -x $PREFIX/bin/enlightenment_start ]] || { echo "enlightenment_start was not installed" >&2; exit 1; }
-ls "$PREFIX"/lib/x86_64-linux-gnu/enlightenment/modules/wl_drm/*/module.so >/dev/null
+wl_drm_so="$(find "$PREFIX/lib" -maxdepth 5 -path '*/enlightenment/modules/wl_drm/*/module.so' -print -quit)"
+[[ -n "$wl_drm_so" ]] && ! grep -a -q '__e_wl_watermark' "$wl_drm_so" || { echo "wl_drm module check failed" >&2; exit 1; }
 if [[ "$GDM_MODE" == 1 ]]; then
   cat >/usr/local/bin/rinzai-enlightenment-wayland <<EOF
 #!/bin/sh
-export LD_LIBRARY_PATH=$PREFIX/lib/x86_64-linux-gnu:$PREFIX/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
+export PATH=$PREFIX/bin:\$PATH:/snap/bin
+export XDG_DATA_DIRS="\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
 echo "=== enlightenment session start \$(date -Is) session=\${XDG_SESSION_ID:-none}" >>"\$HOME/wayland.log"
 exec $PREFIX/bin/enlightenment_start -profile standard >>"\$HOME/wayland.log" 2>&1
 EOF
@@ -96,7 +125,9 @@ EOF
     -e 's|^Exec=.*$|Exec=/usr/local/bin/rinzai-enlightenment-wayland|' \
     /usr/share/wayland-sessions/enlightenment-wayland.desktop
 fi
-for f in "$PREFIX"/lib/x86_64-linux-gnu/enlightenment/utils/enlightenment_{system,sys,ckpasswd}; do
+utils_dir="$(find "$PREFIX/lib" -maxdepth 3 -type d -path '*/enlightenment/utils' -print -quit)"
+[[ -n "$utils_dir" ]] || { echo "enlightenment utils dir not found under $PREFIX/lib" >&2; exit 1; }
+for f in "$utils_dir"/enlightenment_{system,sys,ckpasswd}; do
   [[ -u $f && $(stat -c %u "$f") == 0 ]] || { echo "$f is not setuid root" >&2; exit 1; }
 done
 
@@ -107,8 +138,8 @@ export LANG=da_DK.UTF-8
 export LANGUAGE=da:en
 export XKB_DEFAULT_MODEL=pc105
 export XKB_DEFAULT_LAYOUT=dk
-export PATH=$PREFIX/bin:/usr/local/bin:/usr/bin:/bin
-export LD_LIBRARY_PATH=$PREFIX/lib/x86_64-linux-gnu:$PREFIX/lib
+export PATH=$PREFIX/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+export XDG_DATA_DIRS="\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
 unset DISPLAY WAYLAND_DISPLAY
 echo "=== enlightenment session start \$(date -Is) tty=\$(tty) session=\${XDG_SESSION_ID:-none}" >>"\$HOME/wayland.log"
 exec $PREFIX/bin/enlightenment_start -profile standard >>"\$HOME/wayland.log" 2>&1
@@ -125,9 +156,11 @@ EOF
 install -d /etc/systemd/system/getty@tty1.service.d
 if [[ "$GDM_MODE" == 1 ]]; then
   rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
-  systemctl enable gdm3
+  systemctl enable "$GDM_SERVICE"
   systemctl set-default graphical.target
 else
+  systemctl disable "$GDM_SERVICE" 2>/dev/null || true
+  systemctl set-default multi-user.target
 cat >/etc/systemd/system/getty@tty1.service.d/autologin.conf <<EOF
 [Service]
 ExecStart=
@@ -135,13 +168,19 @@ ExecStart=-/sbin/agetty --autologin $USER_NAME --noclear %I \$TERM
 EOF
 fi
 
+# Stop any session from the previous boot before wiping ~/.e and wayland.log
+# so it cannot write back stale config or log entries during reboot.
+systemctl stop "$GDM_SERVICE" getty@tty1.service 2>/dev/null || true
+pkill -u "$USER_NAME" -x 'enlightenment_start|enlightenment' 2>/dev/null || true
+for _ in {1..10}; do pgrep -u "$USER_NAME" -x 'enlightenment_start|enlightenment' >/dev/null || break; sleep 0.3; done
 # Fresh E config every provision: skip the first-run wizard via -profile
 # standard and use Danish as E's language.
-rm -rf "$HOME_DIR/.e" "$HOME_DIR/.config/terminology" "$HOME_DIR/wayland.log"
+rm -rf "$HOME_DIR/.e" "$HOME_DIR/.config/terminology" "$HOME_DIR/.config/menus" "$HOME_DIR/wayland.log" "$HOME_DIR/.e-crashdump.txt"
 sudo -u "$USER_NAME" -H bash "$HOME_DIR/sit.sh"
-grep -q '<Filename>terminology.desktop</Filename>' "$HOME_DIR/.e/e/applications/menu/favorite.menu"
-grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' \
-  "$HOME_DIR/.e/e/applications/menu/favorite.menu"
+for m in "$HOME_DIR/.e/e/applications/menu/favorite.menu" "$HOME_DIR/.config/menus/applications.menu"; do
+  grep -q '<Filename>terminology.desktop</Filename>' "$m"
+  grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' "$m"
+done
 
 # The standard profile hard-codes language "en_US.UTF-8" (exported as LANG to
 # every application E launches) and a "us" keyboard layout (which overrides
@@ -151,7 +190,7 @@ profile_src=$PREFIX/share/enlightenment/data/config/standard
 profile_dst=$HOME_DIR/.e/e/config/standard
 install -d "$profile_dst"
 cp -a "$profile_src/." "$profile_dst/"
-eet() { LD_LIBRARY_PATH="$PREFIX/lib/x86_64-linux-gnu" "$PREFIX/bin/eet" "$@"; }
+eet() { LD_LIBRARY_PATH="$PREFIX/lib/x86_64-linux-gnu:$PREFIX/lib" "$PREFIX/bin/eet" "$@"; }
 cfg_text="$(mktemp)"
 eet -d "$profile_src/e.cfg" config "$cfg_text"
 sed -i -e 's|value "language" string: "[^"]*";|value "language" string: "da_DK.UTF-8";|' \

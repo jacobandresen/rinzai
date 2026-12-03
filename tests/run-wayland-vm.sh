@@ -4,8 +4,9 @@
 # Enlightenment Wayland (DRM/KMS) session on tty1 and runs the UI test suite.
 #
 # Environment:
-#   VM_DIR            state dir (default: .vm)
-#   UBUNTU_CODENAME   guest release (default: host's VERSION_CODENAME)
+#   DISTRO            guest OS: ubuntu or arch (default: host /etc/os-release ID)
+#   VM_DIR            state dir (default: .vm for ubuntu, .vm-arch for arch)
+#   UBUNTU_CODENAME   Ubuntu guest release (default: host's VERSION_CODENAME)
 #   SSH_PORT          host port forwarded to guest SSH (default: 2222)
 #   VM_MEMORY/VM_CPUS guest resources (default: 4096 MiB / nproc)
 #   REBUILD=1         discard the guest disk and provision from scratch
@@ -17,13 +18,33 @@ set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTS="$ROOT/tests"
-VM_DIR="${VM_DIR:-$ROOT/.vm}"
 SRC_DIR="${SRC_DIR:-$ROOT/sources}"
 . /etc/os-release
-UBUNTU_CODENAME="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
-HOST_VERSION_ID="$VERSION_ID"
-IMAGE_BASE_URL="${IMAGE_BASE_URL:-https://cloud-images.ubuntu.com/$UBUNTU_CODENAME/current}"
-IMAGE_NAME="$UBUNTU_CODENAME-server-cloudimg-amd64.img"
+HOST_ID="${ID:-ubuntu}"
+HOST_VERSION_ID="${VERSION_ID:-}"
+DISTRO="${DISTRO:-$HOST_ID}"
+case "$DISTRO" in
+  ubuntu)
+    VM_DIR="${VM_DIR:-$ROOT/.vm}"
+    UBUNTU_CODENAME="${UBUNTU_CODENAME:-${VERSION_CODENAME:-noble}}"
+    IMAGE_BASE_URL="${IMAGE_BASE_URL:-https://cloud-images.ubuntu.com/$UBUNTU_CODENAME/current}"
+    IMAGE_NAME="$UBUNTU_CODENAME-server-cloudimg-amd64.img"
+    CHECKSUM_URL="$IMAGE_BASE_URL/SHA256SUMS"
+    VM_LABEL="$UBUNTU_CODENAME"
+    ;;
+  arch|archlinux)
+    DISTRO=arch
+    VM_DIR="${VM_DIR:-$ROOT/.vm-arch}"
+    IMAGE_BASE_URL="${IMAGE_BASE_URL:-https://geo.mirror.pkgbuild.com/images/latest}"
+    IMAGE_NAME="Arch-Linux-x86_64-cloudimg.qcow2"
+    CHECKSUM_URL="$IMAGE_BASE_URL/$IMAGE_NAME.SHA256"
+    VM_LABEL="arch"
+    ;;
+  *)
+    echo "Unsupported DISTRO='$DISTRO' (expected ubuntu or arch)" >&2
+    exit 2
+    ;;
+esac
 IMAGE="$VM_DIR/$IMAGE_NAME"
 DISK="$VM_DIR/enlightenment-test.qcow2"
 SEED="$VM_DIR/seed.img"
@@ -87,6 +108,8 @@ collect_diagnostics() {
   python3 "$TESTS/vm/qmp.py" "$QMP_SOCK" screendump "$ARTIFACTS/failure.ppm" 2>/dev/null \
     && python3 "$TESTS/vm/qmp.py" - png "$ARTIFACTS/failure.ppm" "$ARTIFACTS/failure.png" 2>/dev/null || true
   guest 'cat ~/wayland.log' >"$ARTIFACTS/wayland.log" 2>/dev/null || true
+  guest 'cat ~/.e-log.log' >"$ARTIFACTS/e-log.log" 2>/dev/null || true
+  guest 'cat ~/.e-crashdump.txt' >"$ARTIFACTS/e-crashdump.txt" 2>/dev/null || true
   guest 'sudo journalctl -b --no-pager -n 300' >"$ARTIFACTS/journal.log" 2>/dev/null || true
   echo "Diagnostics: $ARTIFACTS (serial log: $VM_DIR/serial.log)" >&2
 }
@@ -122,6 +145,8 @@ done
 for project in efl enlightenment; do
   git -C "$SRC_DIR/$project" rev-parse HEAD >/dev/null 2>&1 \
     || fail "$SRC_DIR/$project is not a git checkout; run ./build-enlightenment.sh first"
+  [[ "${ALLOW_DIRTY:-0}" == 1 ]] || git -C "$SRC_DIR/$project" diff-index --quiet HEAD -- \
+    || fail "$SRC_DIR/$project has uncommitted changes (commit them or set ALLOW_DIRTY=1)"
 done
 
 mkdir -p "$VM_DIR" "$ARTIFACTS"
@@ -148,7 +173,7 @@ if [[ ! -s "$IMAGE" ]]; then
   mv "$IMAGE.tmp" "$IMAGE"
 fi
 if [[ ! -s "$IMAGE.sha256-ok" ]]; then
-  expected="$(curl --fail --silent --location --retry 3 "$IMAGE_BASE_URL/SHA256SUMS" | awk -v f="*$IMAGE_NAME" '$2 == f || $2 == substr(f, 2) {print $1}')"
+  expected="$(curl --fail --silent --location --retry 3 "$CHECKSUM_URL" | awk -v f="*$IMAGE_NAME" '$2 == f || $2 == substr(f, 2) {print $1}')"
   [[ -n "$expected" ]] || fail "could not obtain checksum for $IMAGE_NAME"
   if [[ "$(sha256sum "$IMAGE" | cut -d' ' -f1)" != "$expected" ]]; then
     rm -f "$IMAGE"
@@ -174,7 +199,7 @@ printf 'instance-id: enlightenment-wayland-test\nlocal-hostname: enlightenment-w
 cloud-localds "$SEED" "$VM_DIR/user-data" "$VM_DIR/meta-data"
 
 # --------------------------------------------------------------------- boot
-log "booting $UBUNTU_CODENAME VM (cpus=$VM_CPUS mem=${VM_MEMORY}M ssh=127.0.0.1:$SSH_PORT)"
+log "booting $VM_LABEL VM (cpus=$VM_CPUS mem=${VM_MEMORY}M ssh=127.0.0.1:$SSH_PORT)"
 rm -f "$VM_DIR/serial.log" "$QMP_SOCK"
 qemu-system-x86_64 -name enlightenment-wayland-test \
   -machine q35,accel=kvm -cpu host -smp "$VM_CPUS" -m "$VM_MEMORY" \
@@ -197,21 +222,31 @@ guest 'cloud-init status --wait >/dev/null' || cloud_status=$?
 # 2 = finished with recoverable warnings
 ((cloud_status == 0 || cloud_status == 2)) || { guest 'cloud-init status --long' >&2 || true; fail "cloud-init failed"; }
 
-guest_version="$(guest '. /etc/os-release; echo "$VERSION_ID"')"
-[[ "$guest_version" == "$HOST_VERSION_ID" ]] || fail "guest is Ubuntu $guest_version but host is $HOST_VERSION_ID"
-log "guest Ubuntu $guest_version matches host"
+if [[ "$DISTRO" == arch ]]; then
+  guest_id="$(guest '. /etc/os-release; echo "$ID"')"
+  [[ "$guest_id" == arch ]] || fail "expected Arch Linux guest, got $guest_id"
+  log "guest Arch Linux ready"
+else
+  guest_version="$(guest '. /etc/os-release; echo "$VERSION_ID"')"
+  if [[ "$HOST_ID" == ubuntu && -n "$HOST_VERSION_ID" && "$UBUNTU_CODENAME" == "${VERSION_CODENAME:-}" ]]; then
+    [[ "$guest_version" == "$HOST_VERSION_ID" ]] || fail "guest is Ubuntu $guest_version but host is $HOST_VERSION_ID"
+    log "guest Ubuntu $guest_version matches host"
+  else
+    log "guest Ubuntu $guest_version ready"
+  fi
+fi
 
 # ---------------------------------------------------------------- provision
-source_id="$(for p in efl enlightenment; do echo "$p $(git -C "$SRC_DIR/$p" rev-parse HEAD)"; done)"
-if [[ "$(guest 'cat ~/sources/.source-id 2>/dev/null' || true)" != "$source_id" ]]; then
-  log "transferring sources: $(tr '\n' ' ' <<<"$source_id")"
-  for p in efl enlightenment; do
+for p in efl enlightenment; do
+  id="$(git -C "$SRC_DIR/$p" rev-parse HEAD)"
+  if [[ "$(guest "cat ~/sources/.$p-id 2>/dev/null" || true)" != "$id" ]]; then
+    log "transferring $p ($id)"
     git -C "$SRC_DIR/$p" archive --format=tar.gz --prefix="$p/" -o "$VM_DIR/$p.tar.gz" HEAD
-  done
-  to_guest "$VM_DIR/efl.tar.gz" "$VM_DIR/enlightenment.tar.gz" /tmp/
-  guest "rm -rf ~/sources && mkdir -p ~/sources && tar -C ~/sources -xzf /tmp/efl.tar.gz && tar -C ~/sources -xzf /tmp/enlightenment.tar.gz && rm /tmp/*.tar.gz && printf '%s\n' '$source_id' >~/sources/.source-id"
-  rm -f "$VM_DIR/efl.tar.gz" "$VM_DIR/enlightenment.tar.gz"
-fi
+    to_guest "$VM_DIR/$p.tar.gz" "/tmp/$p.tar.gz"
+    guest "mkdir -p ~/sources && rm -rf ~/sources/$p && tar -m -C ~/sources -xzf /tmp/$p.tar.gz && rm -f /tmp/$p.tar.gz && printf '%s\n' '$id' >~/sources/.$p-id"
+    rm -f "$VM_DIR/$p.tar.gz"
+  fi
+done
 to_guest "$ROOT/build-enlightenment.sh" "$ROOT/sit.sh" "$TESTS/vm/provision.sh" /home/e/
 log "provisioning guest (log: $ARTIFACTS/provision.log)"
 if ! guest "sudo env GDM_MODE=$GDM timeout $PROVISION_TIMEOUT bash ~/provision.sh" >"$ARTIFACTS/provision.log" 2>&1; then

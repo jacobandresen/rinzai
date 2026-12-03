@@ -4,9 +4,13 @@
 variety.*
 
 Rinzai builds the [Enlightenment](https://www.enlightenment.org) desktop and
-its EFL toolkit from Git on Ubuntu, with Wayland enabled. EFL is fetched from
-the [`fix/ecore-drm2-clear-stale-hw-cursor`](https://github.com/jacobandresen/efl/tree/fix/ecore-drm2-clear-stale-hw-cursor)
-branch so the hardware-cursor fix is included from a clean checkout. It then
+its EFL toolkit from Git on Ubuntu/Debian and Arch Linux, with Wayland enabled. Enlightenment is
+fetched from the [`rinzai`](https://github.com/jacobandresen/enlightenment/tree/rinzai)
+branch of the personal fork (carrying local fixes such as removing the `wl_drm`
+Wayland watermark, dropping the 10-second Wayland startup pause, and honoring
+XDG user `applications.menu`), and EFL is fetched from the
+[`rinzai`](https://github.com/jacobandresen/efl/tree/rinzai) branch (carrying
+the `ecore_drm2` hardware-cursor and atomic-flip concurrency fixes). It then
 **proves the result works**: it boots a VM running your Ubuntu release, logs
 into a real Wayland session and drives it like a person would.
 
@@ -15,27 +19,31 @@ into a real Wayland session and drives it like a person would.
 | ![Desktop menu with Terminology](docs/screenshots/menu-open.png) | ![Vim editing helloworld.txt](docs/screenshots/vim-helloworld.png) | ![Vim with Danish characters](docs/screenshots/vim-dansk.png) |
 
 <sub>Unedited screenshots captured by the automated test. Note the Danish
-flag in the shelf and the Wayland "W" in the corner.</sub>
+flag in the shelf and no Wayland watermark in the corner.</sub>
 
 ## Quick start
 
 ```sh
-./build-enlightenment.sh          # apt deps + fetch + build + Xvfb smoke test
+./build-enlightenment.sh          # apt/pacman deps + fetch + build + Xvfb smoke test
 ./sit.sh                          # keep only Terminology and Chromium in E's app menu
 ./tests/test-wayland-build.sh     # static checks: Wayland/DRM enabled, setuid helpers, translations
 ./tests/run-wayland-vm.sh         # the real thing: Wayland session in a VM + UI tests
 ```
 
 Everything lands in `sources/`, `build/` and `install/` inside this folder.
-Your desktop is left untouched. Re-runs are incremental. Use
-`--no-deps`, `--no-fetch` and `--no-test` to skip steps. You need `sudo`,
-because apt and `meson install` run as root.
+Your desktop is left untouched. Re-runs are incremental. Use `--no-deps`,
+`--no-fetch`, `--no-test` and `--enlightenment-only` to skip steps. You need
+`sudo`, because apt and `meson install` run as root.
+
+Module fixes live as commits on `jacobandresen/enlightenment`'s `rinzai`
+branch: edit in `sources/enlightenment`, rebuild with `--no-deps --no-fetch
+--no-test --enlightenment-only`, commit, and test with `./tests/run-wayland-vm.sh`.
 
 ### Menu
 
 Run `./sit.sh` as the session user to limit Enlightenment's application menu
 to Terminology and Chromium. Settings, Logout, and Shutdown remain available
-in Enlightenment's main menu. Restart Enlightenment or log in again afterward.
+in Enlightenment's main menu. Enlightenment live-reloads the menus on change.
 
 ### Install it for real
 
@@ -80,17 +88,21 @@ verify in a VM.
   (QMP). No helper runs inside the guest. It checks results over SSH and with
   screenshots.
 
-All nine UI tests must pass:
+All thirteen UI tests must pass:
 
 1. The compositor runs on Wayland: `wayland-0` socket, no `DISPLAY`, DRM held, active seat
 2. Danish locale and keyboard are configured, including in Enlightenment's own config
-3. The desktop menu opens and closes
-4. The menu launches a console with a Danish shell
-5. Vim writes exactly `Hello world` to `helloworld.txt`
-6. `æøå ÆØÅ` types correctly; a US keymap fails this
-7. `exit` closes the console
-8. Ctrl+Alt+X closes a window
-9. The compositor never restarted
+3. `sit.sh` configures the menu with Terminology and a visible Chromium desktop entry
+4. The desktop menu opens and closes
+5. Updating `favorite.menu` and rerunning `sit.sh` live-reloads the menu without restart
+6. The menu launches Chromium and Ctrl+Alt+X closes it
+7. The menu launches a console with a Danish shell
+8. Vim writes exactly `Hello world` to `helloworld.txt`
+9. `æøå ÆØÅ` types correctly; a US keymap fails this
+10. Ctrl+Alt+N maximizes/restores the window and Ctrl+Alt+Right/Left switches virtual desktops
+11. `exit` closes the console
+12. Ctrl+Alt+X closes a window
+13. The compositor never restarted and logged no crashes or Enlightenment errors
 
 Options: `KEEP_VM=1` leaves the VM running so you can log in.
 `REBUILD=1` starts from a fresh disk. `SCREEN`, `VM_CPUS` and `VM_MEMORY`

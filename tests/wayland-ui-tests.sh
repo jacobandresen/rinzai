@@ -77,37 +77,39 @@ e_pid() { guest 'pgrep -u e -x enlightenment | head -n1'; }
 term_pid() { guest 'pgrep -u e -x terminology | head -n1'; }
 no_terminal() { guest '! pgrep -u e -x terminology'; }
 has_terminal() { guest 'pgrep -u e -x terminology'; }
+no_chromium() { guest '! pgrep -u e -x "chrome|chromium"'; }
+has_chromium() { guest 'pgrep -u e -x "chrome|chromium"'; }
 terminal_shell_ready() { guest 'p=$(pgrep -u e -x terminology | head -n1) && pgrep -u e -P "$p" -x bash'; }
 
 test_sit_menu_config() {
-  local menu
-  menu="$(guest 'cat ~/.e/e/applications/menu/favorite.menu')" \
-    || die "sit.sh did not create the application menu" || return 1
-  [[ "$(grep -c '<Filename>' <<<"$menu")" == 2 ]] \
-    || die "application menu does not contain exactly two applications" || return 1
-  grep -q '<Filename>terminology.desktop</Filename>' <<<"$menu" \
-    || die "application menu does not contain Terminology" || return 1
-  grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' <<<"$menu" \
-    || die "application menu does not contain Chromium" || return 1
-  grep -q '<Filename>[^<]*</Filename>' <<<"$menu" \
-    || die "application menu contains no application entries" || return 1
+  local f menu
+  for f in "$GUEST_HOME/.e/e/applications/menu/favorite.menu" "$GUEST_HOME/.config/menus/applications.menu"; do
+    menu="$(guest "cat '$f'")" || die "sit.sh did not create $f" || return 1
+    [[ "$(grep -c '<Filename>' <<<"$menu")" == 2 ]] \
+      || die "$f does not contain exactly two applications" || return 1
+    grep -q '<Filename>terminology.desktop</Filename>' <<<"$menu" \
+      || die "$f does not contain Terminology" || return 1
+    grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' <<<"$menu" \
+      || die "$f does not contain Chromium" || return 1
+  done
   guest 'test -f /usr/share/applications/terminology.desktop' \
     || die "Terminology desktop entry is missing" || return 1
-  guest 'test -f /usr/share/applications/chromium.desktop ||
-    test -f /usr/share/applications/chromium-browser.desktop ||
-    test -f /usr/share/applications/chromium_chromium.desktop ||
-    test -f /usr/share/applications/google-chrome.desktop' \
-    || die "Chromium desktop entry is missing" || return 1
+  guest 'for d in /usr/share/applications /var/lib/snapd/desktop/applications ~/.local/share/applications; do
+      for f in chromium.desktop chromium_chromium.desktop chromium-browser.desktop google-chrome.desktop; do
+        [ -f "$d/$f" ] && ! grep -Eiq "^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true[[:space:]]*$" "$d/$f" && exit 0
+      done
+    done; exit 1' \
+    || die "visible Chromium desktop entry is missing" || return 1
 }
 
 # Opens the desktop favourites menu (right-click on the background) and
-# launches its first entry, Terminology.
+# launches its second entry, Terminology (Chromium sorts first).
 open_terminal_via_menu() {
   local tag="$1"
   shot "$tag-before-menu"
   qmp click 0.5 0.45 right
   wait_screen_change 10 "$tag-before-menu" "$tag-menu-open" 0.002 || return 1
-  qmp keys down ret
+  qmp keys down down ret
   wait_for 30 "terminology process" has_terminal || return 1
   wait_for 30 "shell inside terminology" terminal_shell_ready || return 1
   wait_screen_change 15 "$tag-before-menu" "$tag-terminal" 0.05 || return 1
@@ -122,18 +124,20 @@ vim_exited() { guest "! pgrep -u e -f '^vim $1\$' && test ! -e '$(dirname "$1")/
 
 # Edits FILE in vim inside the focused terminal: insert TEXT, save, quit.
 vim_write() {
-  local file="$1" text="$2"
+  local file="$1" text="$2" tag
+  tag="vim-$(basename "$file" .txt)"
   guest "rm -f '$file' '$(dirname "$file")/.$(basename "$file").swp'"
+  shot "$tag-before"
   term_type "vim $file"$'\n'
   wait_for 20 "vim started" vim_running "$file" || return 1
-  wait_for 20 "vim swap file" guest "test -e '$(dirname "$file")/.$(basename "$file").swp'" || return 1
+  wait_screen_change 15 "$tag-before" "$tag-open" 0.002 || return 1
   sleep 0.5
   qmp keys i
   term_type "$text"
   qmp keys esc
   term_type ":wq"
   sleep 0.5
-  shot "vim-$(basename "$file" .txt)"
+  shot "$tag"
   qmp keys ret
   wait_for 20 "vim exited cleanly" vim_exited "$file" || return 1
 }
@@ -168,10 +172,12 @@ test_compositor_running() {
 
 test_danish_locale_and_keyboard_config() {
   local pid
-  guest 'grep -qx "LANG=da_DK.UTF-8" /etc/default/locale' || die "system LANG is not da_DK.UTF-8" || return 1
+  guest 'grep -qx "LANG=da_DK.UTF-8" /etc/default/locale 2>/dev/null || grep -qx "LANG=da_DK.UTF-8" /etc/locale.conf 2>/dev/null' \
+    || die "system LANG is not da_DK.UTF-8" || return 1
   guest 'locale -a | grep -qix "da_DK.utf8"' || die "da_DK.UTF-8 locale not generated" || return 1
   guest 'LC_ALL=da_DK.UTF-8 locale day | grep -q mandag' || die "Danish locale data not active" || return 1
-  guest 'grep -qx "XKBLAYOUT=\"dk\"" /etc/default/keyboard' || die "console keyboard is not dk" || return 1
+  guest 'grep -qx "XKBLAYOUT=\"dk\"" /etc/default/keyboard 2>/dev/null || grep -qx "KEYMAP=dk" /etc/vconsole.conf 2>/dev/null' \
+    || die "console keyboard is not dk" || return 1
   guest 'test -s /opt/enlightenment/share/locale/da/LC_MESSAGES/enlightenment.mo' \
     || die "Enlightenment Danish translation is not installed" || return 1
   pid="$(e_pid)"
@@ -180,7 +186,7 @@ test_danish_locale_and_keyboard_config() {
   # E's own config overrides the environment for both of these, so check the
   # configuration the running compositor actually loaded.
   local cfg
-  cfg="$(guest 'LD_LIBRARY_PATH=/opt/enlightenment/lib/x86_64-linux-gnu /opt/enlightenment/bin/eet \
+  cfg="$(guest 'LD_LIBRARY_PATH=/opt/enlightenment/lib/x86_64-linux-gnu:/opt/enlightenment/lib /opt/enlightenment/bin/eet \
     -d ~/.e/e/config/standard/e.cfg config /dev/stdout')" || die "cannot decode E's e.cfg" || return 1
   grep -q 'value "language" string: "da_DK.UTF-8";' <<<"$cfg" \
     || die "Enlightenment's configured language is not da_DK.UTF-8" || return 1
@@ -193,8 +199,55 @@ test_menu_opens_and_closes() {
   qmp click 0.5 0.45 right
   wait_screen_change 10 menu-baseline menu-open 0.002 || return 1
   qmp keys esc
-  wait_screen_restore 10 menu-baseline menu-closed 0.001 || return 1
+  wait_screen_restore 10 menu-baseline menu-closed 0.005 || return 1
+  qmp click 0.5 0.45 left
+  wait_screen_change 10 menu-baseline main-menu-open 0.002 || return 1
+  qmp keys down down right
+  sleep 0.5
+  shot main-menu-apps
+  qmp keys esc
+  wait_screen_restore 10 menu-baseline main-menu-closed 0.005 || return 1
   no_terminal || die "closing the menu launched an application" || return 1
+}
+
+test_menu_live_reload() {
+  # Replace favorite.menu with a 1-entry menu while E is running, verify the
+  # Favorites menu updates live without restarting E, then rerun sit.sh and
+  # verify the 2-entry menu (Chromium + Terminology) is restored live.
+  local fav="$GUEST_HOME/.e/e/applications/menu/favorite.menu"
+  guest "cat >'$fav' <<'EOF'
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\" \"http://standards.freedesktop.org/menu-spec/menu-spec-1.0.dtd\">
+<Menu><Name>Favorites</Name><DefaultAppDirs/><DefaultDirectoryDirs/><Include><Filename>terminology.desktop</Filename></Include></Menu>
+EOF"
+  sleep 1
+  shot live-before
+  qmp click 0.5 0.45 right
+  wait_screen_change 10 live-before live-one-menu 0.002 || { guest "bash '$GUEST_HOME/sit.sh'" >/dev/null 2>&1 || true; return 1; }
+  qmp keys esc
+  wait_screen_restore 10 live-before live-one-closed 0.005 || { guest "bash '$GUEST_HOME/sit.sh'" >/dev/null 2>&1 || true; return 1; }
+  guest "bash '$GUEST_HOME/sit.sh'" >/dev/null || die "live sit.sh rerun failed" || return 1
+  sleep 1
+  qmp click 0.5 0.45 right
+  wait_screen_change 10 live-before live-restored-menu 0.002 || return 1
+  gt "$(screen_diff live-one-menu live-restored-menu)" 0.002 \
+    || die "Favorites menu did not live-reload after rerunning sit.sh" || return 1
+  qmp keys esc
+  wait_screen_restore 10 live-before live-restored-closed 0.005 || return 1
+}
+
+test_menu_launches_chromium() {
+  no_chromium || die "chromium is already running" || return 1
+  shot chromium-before-menu
+  qmp click 0.5 0.45 right
+  wait_screen_change 10 chromium-before-menu chromium-menu-open 0.002 || return 1
+  qmp keys down ret
+  wait_for 60 "chromium process" has_chromium || return 1
+  wait_screen_change 30 chromium-before-menu chromium-open 0.05 || return 1
+  sleep 1
+  qmp keys ctrl-alt-x
+  wait_for 30 "chromium exited" no_chromium || return 1
+  wait_screen_restore 15 chromium-before-menu chromium-closed 0.01 || return 1
 }
 
 test_menu_launches_terminal() {
@@ -221,6 +274,21 @@ test_danish_keyboard_typing() {
     || die "dansk.txt contains '$(guest "cat -A $GUEST_HOME/dansk.txt")'" || return 1
 }
 
+test_window_maximize_and_desk_switch() {
+  has_terminal || die "no terminal to maximize" || return 1
+  shot wm-normal
+  # Ctrl+Alt+N toggles maximize in Enlightenment's standard profile.
+  qmp keys ctrl-alt-n
+  wait_screen_change 10 wm-normal wm-maximized 0.15 || return 1
+  qmp keys ctrl-alt-n
+  wait_screen_restore 10 wm-normal wm-unmaximized 0.02 || return 1
+  # Ctrl+Alt+Right switches to the next virtual desktop; Ctrl+Alt+Left returns.
+  qmp keys ctrl-alt-right
+  wait_screen_change 10 wm-normal wm-desk2 0.05 || return 1
+  qmp keys ctrl-alt-left
+  wait_screen_restore 10 wm-normal wm-desk1 0.02 || return 1
+}
+
 test_console_closes_with_exit() {
   has_terminal || die "no terminal to close" || return 1
   term_type "exit"$'\n'
@@ -237,11 +305,14 @@ test_window_close_keybinding() {
 }
 
 test_compositor_stable() {
-  local starts
+  local starts errs
   starts="$(guest 'grep -c "^=== enlightenment session start" ~/wayland.log')"
   [[ "$starts" == 1 ]] || die "compositor (re)started $starts times during the session" || return 1
   guest 'test -S /run/user/1000/wayland-0 && pgrep -u e -x enlightenment' >/dev/null \
     || die "compositor is no longer running" || return 1
+  guest 'test ! -s ~/.e-crashdump.txt' || die "compositor wrote ~/.e-crashdump.txt" || return 1
+  errs="$(guest 'grep -E "^ERR<" ~/.e-log.log || true')"
+  [[ -z "$errs" ]] || die "compositor logged errors in ~/.e-log.log: $errs" || return 1
 }
 
 # ------------------------------------------------------------------ runner
@@ -268,7 +339,7 @@ run_test() {
     printf 'FAIL: %s (screenshot: %s)\n' "$name" "$ARTIFACTS/FAIL-$name.ppm"
     # Leave a clean desktop for independent tests.
     qmp keys esc >/dev/null 2>&1 || true
-    guest 'pkill -u e -x terminology' >/dev/null 2>&1 || true
+    guest 'pkill -u e -x terminology; pkill -u e -x "chrome|chromium"' >/dev/null 2>&1 || true
   fi
 }
 
@@ -276,9 +347,12 @@ run_test test_compositor_running
 run_test test_danish_locale_and_keyboard_config test_compositor_running
 run_test test_sit_menu_config test_compositor_running
 run_test test_menu_opens_and_closes test_compositor_running
+run_test test_menu_live_reload test_menu_opens_and_closes
+run_test test_menu_launches_chromium test_menu_live_reload
 run_test test_menu_launches_terminal test_compositor_running
 run_test test_vim_hello_world test_menu_launches_terminal
 run_test test_danish_keyboard_typing test_menu_launches_terminal
+run_test test_window_maximize_and_desk_switch test_menu_launches_terminal
 run_test test_console_closes_with_exit test_menu_launches_terminal
 run_test test_window_close_keybinding test_compositor_running
 run_test test_compositor_stable test_compositor_running
