@@ -32,7 +32,7 @@ sys.exit(0 if str(value).lower() == expected.lower() else 1)' "$2" "$3"
 for tool in meson pkg-config python3; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
-for dir in "$BUILD_DIR/efl" "$BUILD_DIR/enlightenment"; do
+for dir in "$BUILD_DIR/efl" "$BUILD_DIR/enlightenment" "$BUILD_DIR/terminology"; do
   [[ -f "$dir/meson-private/coredata.dat" ]] || { echo "$dir is not a configured meson build; run ./build-enlightenment.sh" >&2; exit 1; }
 done
 
@@ -59,6 +59,10 @@ check "Danish translations for EFL and Enlightenment are installed" \
   test -s "$PREFIX/share/locale/da/LC_MESSAGES/enlightenment.mo" -a -s "$PREFIX/share/locale/da/LC_MESSAGES/efl.mo"
 check "enlightenment binary links against the local ecore-wl2" \
   bash -c 'LD_LIBRARY_PATH="$1/lib/x86_64-linux-gnu:$1/lib" ldd "$1/bin/enlightenment" | grep -q "libecore_wl2.*=> $1/"' _ "$PREFIX"
+check "Terminology is installed with its desktop entry" \
+  test -x "$PREFIX/bin/terminology" -a -f "$PREFIX/share/applications/terminology.desktop"
+check "terminology links against the local EFL" \
+  bash -c 'env -u LD_LIBRARY_PATH ldd "$1/bin/terminology" | grep -q "libelementary.*=> $1/"' _ "$PREFIX"
 
 if ((failures)); then
   echo "Wayland build test failed: $failures check(s) failed." >&2

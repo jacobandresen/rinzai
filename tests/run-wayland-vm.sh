@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boots an Ubuntu VM matching the host release, builds EFL + Enlightenment
+# Boots an Ubuntu (matching the host release) or Arch VM, builds EFL, Enlightenment and Terminology
 # inside it from the host's checked-out sources, logs user "e" into an
 # Enlightenment Wayland (DRM/KMS) session on tty1 and runs the UI test suite.
 #
@@ -142,7 +142,7 @@ for tool in curl sha256sum qemu-img qemu-system-x86_64 cloud-localds ssh scp ssh
   command -v "$tool" >/dev/null || fail "$tool is required (sudo apt install qemu-system-x86 qemu-utils cloud-image-utils openssh-client python3 git)"
 done
 [[ -r /dev/kvm && -w /dev/kvm ]] || fail "/dev/kvm is not accessible; add yourself to the kvm group"
-for project in efl enlightenment; do
+for project in efl enlightenment terminology; do
   git -C "$SRC_DIR/$project" rev-parse HEAD >/dev/null 2>&1 \
     || fail "$SRC_DIR/$project is not a git checkout; run ./build-enlightenment.sh first"
   [[ "${ALLOW_DIRTY:-0}" == 1 ]] || git -C "$SRC_DIR/$project" diff-index --quiet HEAD -- \
@@ -237,7 +237,7 @@ else
 fi
 
 # ---------------------------------------------------------------- provision
-for p in efl enlightenment; do
+for p in efl enlightenment terminology; do
   id="$(git -C "$SRC_DIR/$p" rev-parse HEAD)"
   if [[ "$(guest "cat ~/sources/.$p-id 2>/dev/null" || true)" != "$id" ]]; then
     log "transferring $p ($id)"

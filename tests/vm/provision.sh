@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside the Ubuntu or Arch test VM as root. Installs runtime packages,
-# builds EFL + Enlightenment with the same build script as the host, configures
+# builds EFL, Enlightenment and Terminology with the same build script as the host, configures
 # the Danish locale/keyboard, and optionally tests the GDM-to-Enlightenment
 # DRM-master transition.
 set -Eeuo pipefail
@@ -26,14 +26,14 @@ if command -v apt-get >/dev/null; then
   GDM_CONF=/etc/gdm3/custom.conf
   apt_get update
   apt_get install -y --no-install-recommends \
-    locales keyboard-configuration console-setup vim terminology chromium \
+    locales keyboard-configuration console-setup vim chromium kitty \
     libgl1-mesa-dri libegl-mesa0 fonts-dejavu-core dbus-user-session git sudo
   [[ "$GDM_MODE" == 1 ]] && apt_get install -y --no-install-recommends gdm3
 elif command -v pacman >/dev/null; then
   GDM_SERVICE=gdm
   GDM_CONF=/etc/gdm/custom.conf
   pacman -Syu --needed --noconfirm \
-    vim terminology chromium mesa ttf-dejavu dbus git sudo xorg-xkbcomp
+    vim chromium kitty mesa ttf-dejavu dbus git sudo xorg-xkbcomp
   [[ "$GDM_MODE" == 1 ]] && pacman -S --needed --noconfirm gdm accountsservice
 else
   echo "Unsupported package manager (expected apt-get or pacman)" >&2
@@ -74,11 +74,11 @@ else
   printf 'KEYMAP=dk\n' >/etc/vconsole.conf
 fi
 
-echo "== building EFL and Enlightenment"
+echo "== building EFL, Enlightenment and Terminology"
 efl_stamp="$(cat "$HOME_DIR/sources/.efl-id" "$HOME_DIR/build-enlightenment.sh" | sha256sum | cut -d' ' -f1)"
-stamp_value="$(cat "$HOME_DIR/sources/.efl-id" "$HOME_DIR/sources/.enlightenment-id" \
+stamp_value="$(cat "$HOME_DIR/sources/.efl-id" "$HOME_DIR/sources/.enlightenment-id" "$HOME_DIR/sources/.terminology-id" \
   "$HOME_DIR/build-enlightenment.sh" "$HOME_DIR/sit.sh" | sha256sum | cut -d' ' -f1)"
-if [[ -x $PREFIX/bin/enlightenment_start && "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" == "$stamp_value" ]]; then
+if [[ -x $PREFIX/bin/enlightenment_start && -x $PREFIX/bin/terminology && "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" == "$stamp_value" ]]; then
   echo "build is up to date ($stamp_value)"
 else
   chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR"
@@ -86,7 +86,6 @@ else
     sudo -u "$USER_NAME" -H env PREFIX="$PREFIX" SRC_DIR="$HOME_DIR/sources" BUILD_DIR="$HOME_DIR/build" \
       bash "$HOME_DIR/build-enlightenment.sh" --no-fetch --no-test --no-install "$@"
   }
-  rm -rf "$HOME_DIR/install"  # prefix used by older harness versions
   build_args=() clean_dir="$HOME_DIR/build"
   if [[ "$(cat "$HOME_DIR/.efl-build-stamp" 2>/dev/null)" == "$efl_stamp" ]] \
     && { [[ -f "$PREFIX/lib/x86_64-linux-gnu/pkgconfig/ecore-wl2.pc" ]] || [[ -f "$PREFIX/lib/pkgconfig/ecore-wl2.pc" ]]; }; then
@@ -106,13 +105,15 @@ else
   sync
 fi
 [[ -x $PREFIX/bin/enlightenment_start ]] || { echo "enlightenment_start was not installed" >&2; exit 1; }
+[[ -x $PREFIX/bin/terminology && -f $PREFIX/share/applications/terminology.desktop ]] \
+  || { echo "terminology was not installed under $PREFIX" >&2; exit 1; }
 wl_drm_so="$(find "$PREFIX/lib" -maxdepth 5 -path '*/enlightenment/modules/wl_drm/*/module.so' -print -quit)"
 [[ -n "$wl_drm_so" ]] && ! grep -a -q '__e_wl_watermark' "$wl_drm_so" || { echo "wl_drm module check failed" >&2; exit 1; }
 if [[ "$GDM_MODE" == 1 ]]; then
   cat >/usr/local/bin/rinzai-enlightenment-wayland <<EOF
 #!/bin/sh
 export PATH=$PREFIX/bin:\$PATH:/snap/bin
-export XDG_DATA_DIRS="\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
+export XDG_DATA_DIRS="$PREFIX/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
 echo "=== enlightenment session start \$(date -Is) session=\${XDG_SESSION_ID:-none}" >>"\$HOME/wayland.log"
 exec $PREFIX/bin/enlightenment_start -profile standard >>"\$HOME/wayland.log" 2>&1
 EOF
@@ -139,7 +140,7 @@ export LANGUAGE=da:en
 export XKB_DEFAULT_MODEL=pc105
 export XKB_DEFAULT_LAYOUT=dk
 export PATH=$PREFIX/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
-export XDG_DATA_DIRS="\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
+export XDG_DATA_DIRS="$PREFIX/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/snapd/desktop"
 unset DISPLAY WAYLAND_DISPLAY
 echo "=== enlightenment session start \$(date -Is) tty=\$(tty) session=\${XDG_SESSION_ID:-none}" >>"\$HOME/wayland.log"
 exec $PREFIX/bin/enlightenment_start -profile standard >>"\$HOME/wayland.log" 2>&1
@@ -176,11 +177,6 @@ for _ in {1..10}; do pgrep -u "$USER_NAME" -x 'enlightenment_start|enlightenment
 # Fresh E config every provision: skip the first-run wizard via -profile
 # standard and use Danish as E's language.
 rm -rf "$HOME_DIR/.e" "$HOME_DIR/.config/terminology" "$HOME_DIR/.config/menus" "$HOME_DIR/wayland.log" "$HOME_DIR/.e-crashdump.txt"
-sudo -u "$USER_NAME" -H bash "$HOME_DIR/sit.sh"
-for m in "$HOME_DIR/.e/e/applications/menu/favorite.menu" "$HOME_DIR/.config/menus/applications.menu"; do
-  grep -q '<Filename>terminology.desktop</Filename>' "$m"
-  grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' "$m"
-done
 
 # The standard profile hard-codes language "en_US.UTF-8" (exported as LANG to
 # every application E launches) and a "us" keyboard layout (which overrides
@@ -204,6 +200,15 @@ grep -q 'value "language" string: "da_DK.UTF-8";' "$cfg_text" \
   || { echo "failed to set Enlightenment's keyboard layout to dk/pc105" >&2; exit 1; }
 rm -f "$cfg_text"
 chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR"
+# After the profile copy above: sit.sh adds the desktop clock to that e.cfg.
+sudo -u "$USER_NAME" -H bash "$HOME_DIR/sit.sh"
+for m in "$HOME_DIR/.e/e/applications/menu/favorite.menu" "$HOME_DIR/.config/menus/applications.menu"; do
+  grep -q '<Filename>terminology.desktop</Filename>' "$m"
+  grep -q '<Filename>kitty.desktop</Filename>' "$m"
+  grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' "$m"
+done
+eet -d "$profile_dst/e.cfg" config /dev/stdout | grep -q '"clock.desk"' \
+  || { echo "sit.sh did not add the desktop clock" >&2; exit 1; }
 systemctl daemon-reload
 
 echo "provision: ok"

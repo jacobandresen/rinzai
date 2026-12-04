@@ -10,11 +10,12 @@ branch of the personal fork (carrying local fixes such as removing the `wl_drm`
 Wayland watermark, dropping the 10-second Wayland startup pause, and honoring
 XDG user `applications.menu`), and EFL is fetched from the
 [`rinzai`](https://github.com/jacobandresen/efl/tree/rinzai) branch (carrying
-the `ecore_drm2` hardware-cursor and atomic-flip concurrency fixes). It then
-**proves the result works**: it boots a VM running your Ubuntu release, logs
-into a real Wayland session and drives it like a person would.
+the `ecore_drm2` hardware-cursor and atomic-flip concurrency fixes). The
+[Terminology](https://github.com/jacobandresen/terminology/tree/rinzai)
+terminal is built from its own `rinzai` branch against that EFL. A VM test
+then logs into a real Wayland session and drives it like a person would.
 
-| The menu offers Terminology and Chromium | Vim saves `Hello world` | Danish keyboard: `æøå ÆØÅ` |
+| The restricted app menu | Vim saves `Hello world` | Danish keyboard: `æøå ÆØÅ` |
 |---|---|---|
 | ![Desktop menu with Terminology](docs/screenshots/menu-open.png) | ![Vim editing helloworld.txt](docs/screenshots/vim-helloworld.png) | ![Vim with Danish characters](docs/screenshots/vim-dansk.png) |
 
@@ -25,7 +26,7 @@ flag in the shelf and no Wayland watermark in the corner.</sub>
 
 ```sh
 ./build-enlightenment.sh          # apt/pacman deps + fetch + build + Xvfb smoke test
-./sit.sh                          # keep only Terminology and Chromium in E's app menu
+./sit.sh                          # keep only Terminology, kitty and Chromium in E's app menu
 ./tests/test-wayland-build.sh     # static checks: Wayland/DRM enabled, setuid helpers, translations
 ./tests/run-wayland-vm.sh         # the real thing: Wayland session in a VM + UI tests
 ```
@@ -35,15 +36,23 @@ Your desktop is left untouched. Re-runs are incremental. Use `--no-deps`,
 `--no-fetch`, `--no-test` and `--enlightenment-only` to skip steps. You need
 `sudo`, because apt and `meson install` run as root.
 
-Module fixes live as commits on `jacobandresen/enlightenment`'s `rinzai`
-branch: edit in `sources/enlightenment`, rebuild with `--no-deps --no-fetch
+Module fixes live as commits on the `rinzai` branches of
+`jacobandresen/enlightenment`, `jacobandresen/efl` and
+`jacobandresen/terminology`. For Enlightenment: edit in `sources/enlightenment`, rebuild with `--no-deps --no-fetch
 --no-test --enlightenment-only`, commit, and test with `./tests/run-wayland-vm.sh`.
 
 ### Menu
 
-Run `./sit.sh` as the session user to limit Enlightenment's application menu
-to Terminology and Chromium. Settings, Logout, and Shutdown remain available
-in Enlightenment's main menu. Enlightenment live-reloads the menus on change.
+Run `./sit.sh` as the session user. It:
+
+- limits the application menu to Terminology, kitty and Chromium (installing
+  kitty if missing); Settings, Logout and Shutdown stay in the main menu,
+- removes Firefox from the shelf's launcher bar,
+- puts an analog clock in the top-right corner of the desktop
+  (`CLOCK_SECONDS=1` adds the second hand; off by default to keep the VM
+  tests' screenshot diffs stable).
+
+Menus and the launcher bar update live; the clock needs a fresh login.
 
 ### Install it for real
 
@@ -59,28 +68,15 @@ This builds a second copy into `/opt/enlightenment` (override with
 *Enlightenment (Wayland) [/opt/enlightenment]* to the login screen.
 To remove it: `sudo rm -rf /opt/enlightenment /usr/local/share/{wayland-sessions,xsessions}/rinzai-enlightenment*.desktop`.
 
-## Why a VM?
-
-Under Wayland, Enlightenment *is* the compositor. It needs DRM/KMS, input
-devices and a logind seat, and neither Xvfb nor a container provides those.
-The approaches considered:
-
-| | Native Meson build ⭐ | Container | VM |
-|---|---|---|---|
-| Speed | fastest, incremental | medium | slowest |
-| Host impact | `-dev` packages | none | none |
-| Proves Wayland works | no | no | **yes** |
-
-The recommendation combines them: build natively for fast iteration, then
-verify in a VM.
-
 ## The VM test
 
-`run-wayland-vm.sh` does the following:
+Under Wayland, Enlightenment *is* the compositor: it needs DRM/KMS, input
+devices and a logind seat, which neither Xvfb nor a container provides.
+`run-wayland-vm.sh`:
 
-- Downloads the official cloud image for **your** Ubuntu release and verifies
-  its checksum. It fails if the guest's version differs from yours.
-- Builds your exact EFL and Enlightenment commits inside the guest, using the
+- Downloads the official cloud image for your Ubuntu release (or Arch with
+  `DISTRO=arch`) and verifies its checksum.
+- Builds your exact EFL, Enlightenment and Terminology commits inside the guest, using the
   same build script.
 - Configures `da_DK.UTF-8` and the `dk` keyboard layout, then auto-logs a user
   into Enlightenment on tty1. This is a real seat with real DRM, nothing nested.
@@ -92,12 +88,12 @@ All thirteen UI tests must pass:
 
 1. The compositor runs on Wayland: `wayland-0` socket, no `DISPLAY`, DRM held, active seat
 2. Danish locale and keyboard are configured, including in Enlightenment's own config
-3. `sit.sh` configures the menu with Terminology and a visible Chromium desktop entry
+3. `sit.sh` configures the menu with the rinzai Terminology build, kitty and a visible Chromium desktop entry, and the desktop clock
 4. The desktop menu opens and closes
 5. Updating `favorite.menu` and rerunning `sit.sh` live-reloads the menu without restart
 6. The menu launches Chromium and Ctrl+Alt+X closes it
-7. The menu launches a console with a Danish shell
-8. Vim writes exactly `Hello world` to `helloworld.txt`
+7. The menu launches the rinzai Terminology (`/opt/enlightenment/bin/terminology`) with a Danish shell
+8. Vim, running inside that Terminology, writes exactly `Hello world` to `helloworld.txt`
 9. `æøå ÆØÅ` types correctly; a US keymap fails this
 10. Ctrl+Alt+N maximizes/restores the window and Ctrl+Alt+Right/Left switches virtual desktops
 11. `exit` closes the console
@@ -131,12 +127,14 @@ mode stops after the cursor check; the normal tty mode runs the full UI suite.
 ## Layout
 
 ```
-build-enlightenment.sh      build EFL + Enlightenment (Wayland on)
+build-enlightenment.sh      build EFL, Enlightenment and Terminology (Wayland on)
+sit.sh                      desktop setup: app menu, launcher bar, clock
 tests/test-wayland-build.sh static build checks
 tests/run-wayland-vm.sh     VM orchestrator (host)
 tests/wayland-ui-tests.sh   UI test suite (host -> QMP/SSH)
 tests/vm/provision.sh       guest setup: build, Danish locale/keymap, autologin
 tests/vm/qmp.py             QMP keyboard/mouse/screenshot helper
+tests/vm/cursor-test.py     GDM stale-cursor check
 ```
 
 Upstream: [Enlightenment](https://github.com/Enlightenment/enlightenment) ·

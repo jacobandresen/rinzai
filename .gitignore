@@ -7,18 +7,4 @@
 /.vm/
 /.vm-arch/
 
-# Compiled / generated files
-*.o
-*.a
-*.so
-*.so.*
-*.edj
-*.eo.c
-*.eo.h
-*.eot.h
-*.ppm
 __pycache__/
-*.pyc
-
-# Long-form research notes (summarised in README.md)
-/BUILD-REPORT.md

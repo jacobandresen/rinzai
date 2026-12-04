@@ -10,6 +10,8 @@ ENLIGHTENMENT_URL="${ENLIGHTENMENT_URL:-https://github.com/jacobandresen/enlight
 ENLIGHTENMENT_REF="${ENLIGHTENMENT_REF:-${REF:-rinzai}}"
 EFL_URL="${EFL_URL:-https://github.com/jacobandresen/efl.git}"
 EFL_REF="${EFL_REF:-rinzai}"
+TERMINOLOGY_URL="${TERMINOLOGY_URL:-https://github.com/jacobandresen/terminology.git}"
+TERMINOLOGY_REF="${TERMINOLOGY_REF:-rinzai}"
 INSTALL_DEPS=1
 RUN_TEST=1
 FETCH=1
@@ -21,8 +23,8 @@ usage() {
   cat <<'EOF'
 Usage: build-enlightenment.sh [options]
 
-Builds EFL and Enlightenment from their upstream Git repositories into a
-local prefix. Installs build dependencies with apt-get (Ubuntu/Debian) or
+Builds EFL, Enlightenment and Terminology from their Git repositories into
+a local prefix. Installs build dependencies with apt-get (Ubuntu/Debian) or
 pacman (Arch Linux) unless --no-deps is given; "meson install" runs as root
 for Enlightenment's setuid helpers and system prefix installs.
 
@@ -32,7 +34,6 @@ Options:
   --no-fetch      Build the existing checkouts in SRC_DIR without git fetch
   --enlightenment-only
                   Skip fetching and building EFL (requires EFL in PREFIX)
-  --system-deps   Install dependencies with apt-get or pacman (default)
   --install       After a successful build, also install Enlightenment on this
                   machine under SYSTEM_PREFIX (default /opt/enlightenment) and
                   add it to the login screen. Without this flag you are asked
@@ -41,14 +42,14 @@ Options:
   -h, --help      Show this help
 
 Environment: PREFIX, SRC_DIR, BUILD_DIR, JOBS, ENLIGHTENMENT_URL,
-             ENLIGHTENMENT_REF (fallback: REF), EFL_URL, EFL_REF, SYSTEM_PREFIX
+             ENLIGHTENMENT_REF (fallback: REF), EFL_URL, EFL_REF,
+             TERMINOLOGY_URL, TERMINOLOGY_REF, SYSTEM_PREFIX
 EOF
 }
 
 while (($#)); do
   case "$1" in
     --no-deps) INSTALL_DEPS=0 ;;
-    --system-deps) INSTALL_DEPS=1 ;;
     --no-test) RUN_TEST=0 ;;
     --no-fetch) FETCH=0 ;;
     --enlightenment-only) ENLIGHTENMENT_ONLY=1 ;;
@@ -89,7 +90,7 @@ meson_setup() {
     echo "Build dir $build contains stale Meson paths; recreating it" >&2
     rm -rf "$build"
   fi
-  if [[ -f "$build/meson-private/coredata.dat" && -d "$build/meson-private" ]]; then
+  if [[ -f "$build/meson-private/coredata.dat" ]]; then
     meson setup --reconfigure "$@" "$build" "$src"
   else
     [[ -d "$build" ]] && rm -rf "$build"
@@ -119,6 +120,7 @@ if [[ "$INSTALL_DEPS" == 1 ]]; then
       libpipewire-0.3-dev \
       librsvg2-dev libspectre-dev libpoppler-cpp-dev libraw-dev \
       libbullet-dev libexif-dev libluajit-5.1-dev liblua5.1-0-dev gettext \
+      gperf ncurses-bin \
       xvfb xauth dbus-x11
   elif command -v pacman >/dev/null; then
     as_root pacman -Syu --needed --noconfirm \
@@ -136,6 +138,7 @@ if [[ "$INSTALL_DEPS" == 1 ]]; then
       libtiff giflib libpipewire \
       librsvg libspectre poppler libraw libexif lua52 \
       hicolor-icon-theme ttf-dejavu shared-mime-info mailcap \
+      gperf ncurses \
       xorg-server-xvfb xorg-xauth
   else
     echo "Unsupported package manager (expected apt-get or pacman); install dependencies manually and rerun with --no-deps." >&2
@@ -143,7 +146,7 @@ if [[ "$INSTALL_DEPS" == 1 ]]; then
   fi
 fi
 
-for tool in git meson ninja pkg-config; do
+for tool in git meson ninja pkg-config gperf; do
   command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 
@@ -176,9 +179,10 @@ mkdir -p "$PREFIX" 2>/dev/null || as_root mkdir -p "$PREFIX"
 if [[ "$FETCH" == 1 ]]; then
   [[ "$ENLIGHTENMENT_ONLY" == 1 ]] || clone_or_update "$EFL_URL" "$SRC_DIR/efl" "$EFL_REF"
   clone_or_update "$ENLIGHTENMENT_URL" "$SRC_DIR/enlightenment" "$ENLIGHTENMENT_REF"
+  clone_or_update "$TERMINOLOGY_URL" "$SRC_DIR/terminology" "$TERMINOLOGY_REF"
 fi
-projects=(enlightenment)
-[[ "$ENLIGHTENMENT_ONLY" == 1 ]] || projects=(efl enlightenment)
+projects=(enlightenment terminology)
+[[ "$ENLIGHTENMENT_ONLY" == 1 ]] || projects=(efl enlightenment terminology)
 for project in "${projects[@]}"; do
   [[ -f "$SRC_DIR/$project/meson.build" ]] || { echo "Missing source tree: $SRC_DIR/$project" >&2; exit 1; }
 done
@@ -203,7 +207,7 @@ compile() {
 libpath() { echo "$1/lib/x86_64-linux-gnu:$1/lib"; }
 
 # build_stack PREFIX BUILD_ROOT: configure, build and install EFL, then
-# Enlightenment against that EFL with the prefix's library path embedded so
+# Enlightenment and Terminology against that EFL with the prefix's library path embedded so
 # setuid helpers and login managers load this EFL without LD_LIBRARY_PATH.
 build_stack() {
   local prefix="$1" build="$2" rpath
@@ -232,6 +236,11 @@ build_stack() {
       -Dtests=false -Dwl=true -Dsystemdunitdir="$prefix/lib/systemd/user"
     compile "$build/enlightenment"
     as_root meson install --no-rebuild -C "$build/enlightenment"
+
+    meson_setup "$build/terminology" "$SRC_DIR/terminology" --prefix="$prefix" --buildtype=release \
+      -Dc_link_args="$rpath" -Dedje-cc="$prefix/bin/edje_cc" -Deet="$prefix/bin/eet"
+    compile "$build/terminology"
+    as_root meson install --no-rebuild -C "$build/terminology"
   )
 }
 
@@ -259,7 +268,7 @@ if [[ "$RUN_TEST" == 1 ]]; then
   echo "Smoke test passed (startup remained alive for ${SMOKE_TIMEOUT:-20}s)."
 fi
 
-echo "Built EFL and Enlightenment under: $PREFIX"
+echo "Built EFL, Enlightenment and Terminology under: $PREFIX"
 
 if [[ "$SYSTEM_INSTALL" == ask ]]; then
   SYSTEM_INSTALL=no

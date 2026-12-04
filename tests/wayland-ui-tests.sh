@@ -15,6 +15,8 @@ ARTIFACTS="${ARTIFACTS:-$VM_DIR/artifacts}"
 QMP="$ROOT/tests/vm/qmp.py"
 GUEST_HOME=/home/e
 RUNTIME_DIR=/run/user/1000
+# Where provision.sh installs the rinzai builds (EFL, Enlightenment, Terminology).
+PREFIX=/opt/enlightenment
 SCREEN="${SCREEN:-1280x800}"
 
 mkdir -p "$ARTIFACTS"
@@ -79,21 +81,31 @@ no_terminal() { guest '! pgrep -u e -x terminology'; }
 has_terminal() { guest 'pgrep -u e -x terminology'; }
 no_chromium() { guest '! pgrep -u e -x "chrome|chromium"'; }
 has_chromium() { guest 'pgrep -u e -x "chrome|chromium"'; }
+# The terminal must be the rinzai Terminology build, not a distro package.
+rinzai_terminal() { guest "p=\$(pgrep -u e -x terminology | head -n1) && [ \"\$(readlink /proc/\$p/exe)\" = '$PREFIX/bin/terminology' ]"; }
 terminal_shell_ready() { guest 'p=$(pgrep -u e -x terminology | head -n1) && pgrep -u e -P "$p" -x bash'; }
 
 test_sit_menu_config() {
   local f menu
   for f in "$GUEST_HOME/.e/e/applications/menu/favorite.menu" "$GUEST_HOME/.config/menus/applications.menu"; do
     menu="$(guest "cat '$f'")" || die "sit.sh did not create $f" || return 1
-    [[ "$(grep -c '<Filename>' <<<"$menu")" == 2 ]] \
-      || die "$f does not contain exactly two applications" || return 1
+    [[ "$(grep -c '<Filename>' <<<"$menu")" == 3 ]] \
+      || die "$f does not contain exactly three applications" || return 1
+    grep -q '<Filename>kitty.desktop</Filename>' <<<"$menu" \
+      || die "$f does not contain kitty" || return 1
     grep -q '<Filename>terminology.desktop</Filename>' <<<"$menu" \
       || die "$f does not contain Terminology" || return 1
     grep -Eq '<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>' <<<"$menu" \
       || die "$f does not contain Chromium" || return 1
   done
-  guest 'test -f /usr/share/applications/terminology.desktop' \
-    || die "Terminology desktop entry is missing" || return 1
+  guest "test -f $PREFIX/share/applications/terminology.desktop" \
+    || die "rinzai Terminology desktop entry is missing from $PREFIX" || return 1
+  guest "LD_LIBRARY_PATH=$PREFIX/lib/x86_64-linux-gnu:$PREFIX/lib $PREFIX/bin/eet -d ~/.e/e/config/standard/e.cfg config /dev/stdout | grep -q '\"clock.desk\"'" \
+    || die "sit.sh did not put the analog clock on the desktop" || return 1
+  guest 'command -v kitty && test -f /usr/share/applications/kitty.desktop' \
+    || die "kitty is not installed" || return 1
+  guest '! test -e /usr/share/applications/terminology.desktop && ! test -e /usr/bin/terminology' \
+    || die "a distro Terminology package is installed; the menu could launch it" || return 1
   guest 'for d in /usr/share/applications /var/lib/snapd/desktop/applications ~/.local/share/applications; do
       for f in chromium.desktop chromium_chromium.desktop chromium-browser.desktop google-chrome.desktop; do
         [ -f "$d/$f" ] && ! grep -Eiq "^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true[[:space:]]*$" "$d/$f" && exit 0
@@ -103,13 +115,14 @@ test_sit_menu_config() {
 }
 
 # Opens the desktop favourites menu (right-click on the background) and
-# launches its second entry, Terminology (Chromium sorts first).
+# launches its third entry, the rinzai Terminology. E sorts entries by name
+# with strcoll in da_DK: Chromium, kitty, Terminology.
 open_terminal_via_menu() {
   local tag="$1"
   shot "$tag-before-menu"
   qmp click 0.5 0.45 right
   wait_screen_change 10 "$tag-before-menu" "$tag-menu-open" 0.002 || return 1
-  qmp keys down down ret
+  qmp keys down down down ret
   wait_for 30 "terminology process" has_terminal || return 1
   wait_for 30 "shell inside terminology" terminal_shell_ready || return 1
   wait_screen_change 15 "$tag-before-menu" "$tag-terminal" 0.05 || return 1
@@ -120,6 +133,15 @@ open_terminal_via_menu() {
 term_type() { qmp type "$1"; }
 
 vim_running() { guest "pgrep -u e -f '^vim $1\$'"; }
+# vim_in_rinzai_terminal FILE: vim's process ancestry reaches the rinzai
+# Terminology, i.e. Terminology is the terminal driving this vim.
+vim_in_rinzai_terminal() {
+  guest "p=\$(pgrep -u e -f '^vim $1\$' | head -n1); [ -n \"\$p\" ] || exit 1
+    while [ \"\$p\" -gt 1 ]; do
+      [ \"\$(readlink /proc/\$p/exe)\" = '$PREFIX/bin/terminology' ] && exit 0
+      p=\$(ps -o ppid= -p \$p | tr -d ' ')
+    done; exit 1"
+}
 vim_exited() { guest "! pgrep -u e -f '^vim $1\$' && test ! -e '$(dirname "$1")/.$(basename "$1").swp'"; }
 
 # Edits FILE in vim inside the focused terminal: insert TEXT, save, quit.
@@ -130,6 +152,7 @@ vim_write() {
   shot "$tag-before"
   term_type "vim $file"$'\n'
   wait_for 20 "vim started" vim_running "$file" || return 1
+  vim_in_rinzai_terminal "$file" || die "vim is not running inside $PREFIX/bin/terminology" || return 1
   wait_screen_change 15 "$tag-before" "$tag-open" 0.002 || return 1
   sleep 0.5
   qmp keys i
@@ -213,7 +236,7 @@ test_menu_opens_and_closes() {
 test_menu_live_reload() {
   # Replace favorite.menu with a 1-entry menu while E is running, verify the
   # Favorites menu updates live without restarting E, then rerun sit.sh and
-  # verify the 2-entry menu (Chromium + Terminology) is restored live.
+  # verify the 3-entry menu (Chromium, kitty, Terminology) is restored live.
   local fav="$GUEST_HOME/.e/e/applications/menu/favorite.menu"
   guest "cat >'$fav' <<'EOF'
 <?xml version=\"1.0\" encoding=\"UTF-8\"?>
@@ -255,6 +278,7 @@ test_menu_launches_terminal() {
   no_terminal || die "a terminal is already running" || return 1
   open_terminal_via_menu launch || return 1
   pid="$(term_pid)"
+  rinzai_terminal || die "menu launched '$(guest "readlink /proc/$pid/exe")', not $PREFIX/bin/terminology" || return 1
   guest "tr '\\0' '\\n' </proc/$pid/environ | grep -qx 'WAYLAND_DISPLAY=wayland-0'" \
     || die "terminology is not a Wayland client of wayland-0" || return 1
   guest "s=\$(pgrep -u e -P $pid -x bash | head -n1); tr '\\0' '\\n' </proc/\$s/environ | grep -qx 'LANG=da_DK.UTF-8'" \
