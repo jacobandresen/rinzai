@@ -13,6 +13,7 @@ from uitest import screen as screen_mod
 from rinzai_ui import AssertionFailed
 
 
+
 def test_compositor_running(d):
     if not d.guest_ok(f"test -S {d.runtime_dir}/wayland-0"):
         raise AssertionFailed(f"no Wayland socket {d.runtime_dir}/wayland-0")
@@ -86,12 +87,16 @@ def test_sit_menu_config(d):
         menu = res.stdout
         if len(re.findall(r"<Filename>", menu)) != 3:
             raise AssertionFailed(f"{f} does not contain exactly three applications")
-        if "<Filename>kitty.desktop</Filename>" not in menu:
-            raise AssertionFailed(f"{f} does not contain kitty")
+        if "<Filename>tagainijisho.desktop</Filename>" not in menu:
+            raise AssertionFailed(f"{f} does not contain Tagaini Jisho")
+        if "kitty" in menu:
+            raise AssertionFailed(f"{f} still lists kitty")
         if "<Filename>terminology.desktop</Filename>" not in menu:
             raise AssertionFailed(f"{f} does not contain Terminology")
-        if not re.search(r"<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>", menu):
-            raise AssertionFailed(f"{f} does not contain Chromium")
+        if "<Filename>firefox.desktop</Filename>" not in menu:
+            raise AssertionFailed(f"{f} does not contain Firefox")
+        if "chrom" in menu:
+            raise AssertionFailed(f"{f} still lists Chromium")
     if not d.guest_ok(f"test -f {d.prefix}/share/applications/terminology.desktop"):
         raise AssertionFailed(f"rinzai Terminology desktop entry is missing from {d.prefix}")
     cfg = d.decode_e_cfg()
@@ -109,19 +114,12 @@ def test_sit_menu_config(d):
         " && test -s ~/.elementary/colors/solarized-light.pal"
     ):
         raise AssertionFailed("sit.py did not select the solarized-light palette")
-    if not d.guest_ok('grep -q "^font_size 14\\.0$" ~/.config/kitty/kitty.conf'):
-        raise AssertionFailed("sit.py did not configure readable kitty font_size")
-    if not d.guest_ok("command -v kitty && test -f /usr/share/applications/kitty.desktop"):
-        raise AssertionFailed("kitty is not installed")
     if not d.guest_ok("! test -e /usr/share/applications/terminology.desktop && ! test -e /usr/bin/terminology"):
         raise AssertionFailed("a distro Terminology package is installed; the menu could launch it")
-    if not d.guest_ok(
-        'for d in /usr/share/applications /var/lib/snapd/desktop/applications ~/.local/share/applications; do '
-        'for f in chromium.desktop chromium_chromium.desktop chromium-browser.desktop google-chrome.desktop; do '
-        '[ -f "$d/$f" ] && ! grep -Eiq "^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true[[:space:]]*$" "$d/$f" && exit 0; '
-        'done; done; exit 1'
-    ):
-        raise AssertionFailed("visible Chromium desktop entry is missing")
+    if not d.guest_ok(f"grep -qx 'Exec={d.prefix}/bin/firefox %u' {d.prefix}/share/applications/firefox.desktop"):
+        raise AssertionFailed("rinzai Firefox desktop entry is missing or does not run the rinzai build")
+    if not d.guest_ok("! snap list chromium >/dev/null 2>&1"):
+        raise AssertionFailed("the Chromium snap is still installed")
 
 
 @pytest.mark.requires("test_compositor_running")
@@ -175,19 +173,16 @@ def test_menu_live_reload(d):
 
 
 @pytest.mark.requires("test_menu_live_reload")
-def test_menu_launches_chromium(d):
-    if not d.no_chromium():
-        raise AssertionFailed("chromium is already running")
-    d.shot("chromium-before-menu")
-    d.qmp_call(lambda q: q.click(0.5, 0.45, "right"))
-    d.wait_screen_change(10, "chromium-before-menu", "chromium-menu-open", 0.002)
-    d.qmp_call(lambda q: (q.combo("down"), q.combo("ret")))
-    d.wait_for(60, "chromium process", d.has_chromium)
-    d.wait_screen_change(30, "chromium-before-menu", "chromium-open", 0.05)
+def test_menu_launches_firefox(d):
+    if not d.no_firefox():
+        raise AssertionFailed("firefox is already running")
+    d.launch_via_menu("firefox", "firefox.desktop")
+    d.wait_for(60, "firefox process", d.has_firefox)
+    d.wait_screen_change(30, "firefox-before-menu", "firefox-open", 0.05)
     time.sleep(1.0)
     d.qmp_call(lambda q: q.combo("ctrl-alt-x"))
-    d.wait_for(30, "chromium exited", d.no_chromium)
-    d.wait_screen_restore(15, "chromium-before-menu", "chromium-closed", 0.01)
+    d.wait_for(30, "firefox exited", d.no_firefox)
+    d.wait_screen_restore(15, "firefox-before-menu", "firefox-closed", 0.01)
 
 
 @pytest.mark.requires("test_compositor_running")

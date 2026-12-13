@@ -25,7 +25,7 @@ description: How to write and change UI tests on rinzai's generic uitest/ librar
    screen (`d.wait_screen_change/restore`). Never sleep for a result you can
    wait for.
 3. Leave the desktop as you found it (close what you open); a failure is
-   cleaned up by `RinzaiDesktop.reset`, which closes Terminology and Chromium
+   cleaned up by `RinzaiDesktop.reset`, which closes Terminology and Firefox
    — extend it if your test starts something else.
 4. Run against a kept VM (`KEEP_VM=1`, see the vm-test skill), then the full
    run must stay N/N.

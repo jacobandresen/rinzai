@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build EFL, Enlightenment and Terminology from their Git repositories into
-a local prefix. Installs build dependencies with apt-get (Ubuntu/Debian) or
+"""Build EFL, Enlightenment, Terminology and the Tagaini Jisho Japanese
+dictionary from their Git repositories into a local prefix. Installs build dependencies with apt-get (Ubuntu/Debian) or
 pacman (Arch Linux) unless --no-deps is given; "meson install" runs as root
 for Enlightenment's setuid helpers and system prefix installs.
 
 Environment: PREFIX, SRC_DIR, BUILD_DIR, JOBS, ENLIGHTENMENT_URL,
              ENLIGHTENMENT_REF (fallback: REF), EFL_URL, EFL_REF,
-             TERMINOLOGY_URL, TERMINOLOGY_REF, SYSTEM_PREFIX, SESSION_DIR,
+             TERMINOLOGY_URL, TERMINOLOGY_REF, TAGAINI_URL, TAGAINI_REF, SYSTEM_PREFIX, SESSION_DIR,
              DISPLAY_NUM, SMOKE_TIMEOUT
 Standard library only.
 """
@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent
 ENV = os.environ
 
 APT_PACKAGES = """
-build-essential git meson ninja-build pkg-config
+build-essential git meson ninja-build pkg-config cmake
+qt6-base-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools
 libpam0g-dev libsystemd-dev libdbus-1-dev libudev-dev libmount-dev
 libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev
 libxinerama-dev libxrandr-dev libxss-dev libxkbfile-dev libxtst-dev libxpresent-dev
@@ -47,7 +48,8 @@ xvfb xauth dbus-x11
 """.split()
 
 PACMAN_PACKAGES = """
-base-devel git meson ninja pkgconf python gettext
+base-devel git meson ninja pkgconf python gettext cmake
+qt6-base qt6-tools
 pam systemd-libs dbus util-linux-libs
 libx11 libxcomposite libxdamage libxext libxfixes
 libxinerama libxrandr libxss libxkbfile libxtst libxpresent
@@ -226,6 +228,14 @@ def build_stack(prefix: Path, build: Path, src: Path, jobs, enlightenment_only):
     compile_dir(build / "terminology", jobs, env)
     as_root(["meson", "install", "--no-rebuild", "-C", build / "terminology"], env=env)
 
+    # Tagaini Jisho (Qt6/CMake); its configure step downloads JMdict and KANJIDIC2.
+    tj = build / "tagainijisho"
+    if not (tj / "build.ninja").is_file():
+        run(["cmake", "-S", src / "tagainijisho", "-B", tj, "-GNinja", "-DCMAKE_BUILD_TYPE=Release",
+             f"-DCMAKE_INSTALL_PREFIX={prefix}"], env=env)
+    run(["ninja", "-C", tj, "-j", jobs], env=env)
+    as_root(["ninja", "-C", tj, "install"], env=env)
+
 
 def smoke_test(prefix: Path, build_dir: Path):
     for tool in ("Xvfb", "dbus-run-session"):
@@ -321,7 +331,7 @@ def main(argv=None):
 
     if not args.no_deps:
         install_deps()
-    for tool in ("git", "meson", "ninja", "pkg-config", "gperf"):
+    for tool in ("git", "meson", "ninja", "pkg-config", "gperf", "cmake"):
         if not shutil.which(tool):
             die(f"Missing required tool: {tool}")
 
@@ -340,6 +350,10 @@ def main(argv=None):
                         src / "enlightenment", ENV.get("ENLIGHTENMENT_REF") or ENV.get("REF") or "rinzai")
         clone_or_update(ENV.get("TERMINOLOGY_URL", "https://github.com/jacobandresen/terminology.git"),
                         src / "terminology", ENV.get("TERMINOLOGY_REF", "rinzai"))
+        clone_or_update(ENV.get("TAGAINI_URL", "https://github.com/jacobandresen/tagainijisho.git"),
+                        src / "tagainijisho", ENV.get("TAGAINI_REF", "rinzai"))
+    if not (src / "tagainijisho" / "CMakeLists.txt").is_file():
+        die(f"Missing source tree: {src / 'tagainijisho'}")
     projects = ["enlightenment", "terminology"] if args.enlightenment_only else ["efl", "enlightenment", "terminology"]
     for project in projects:
         if not (src / project / "meson.build").is_file():
@@ -348,7 +362,7 @@ def main(argv=None):
     build_stack(prefix, build_dir, src, jobs, args.enlightenment_only)
     if not args.no_test:
         smoke_test(prefix, build_dir)
-    print(f"Built EFL, Enlightenment and Terminology under: {prefix}")
+    print(f"Built EFL, Enlightenment, Terminology and Tagaini Jisho under: {prefix}")
 
     choice = args.system_install
     if choice == "ask":

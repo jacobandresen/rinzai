@@ -67,16 +67,19 @@ def install_packages():
     print("== installing runtime packages", flush=True)
     if shutil.which("apt-get"):
         apt = ["apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3"]
+        # An earlier VM run stopped mid-install leaves dpkg half-configured.
+        sh("env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--configure", "-a")
         sh(*apt, "update")
         sh(*apt, "install", "-y", "--no-install-recommends",
-           "locales", "keyboard-configuration", "console-setup", "vim", "chromium", "kitty",
+           "locales", "keyboard-configuration", "console-setup", "vim",
+           "libgtk-3-0t64", "libasound2t64", "libdbus-glib-1-2", "libpci3", "qt6-wayland", "fcitx5", "fcitx5-mozc", "zenity",
            "libgl1-mesa-dri", "libegl-mesa0", "fonts-dejavu-core", "dbus-user-session", "git", "sudo")
         if GDM_MODE:
             sh(*apt, "install", "-y", "--no-install-recommends", "gdm3")
         return "gdm3", Path("/etc/gdm3/custom.conf")
     if shutil.which("pacman"):
         sh("pacman", "-Syu", "--needed", "--noconfirm",
-           "vim", "chromium", "kitty", "mesa", "ttf-dejavu", "dbus", "git", "sudo", "xorg-xkbcomp", "python")
+           "vim", "gtk3", "alsa-lib", "dbus-glib", "pciutils", "qt6-wayland", "fcitx5", "fcitx5-mozc", "zenity", "mesa", "ttf-dejavu", "dbus", "git", "sudo", "xorg-xkbcomp", "python")
         if GDM_MODE:
             sh("pacman", "-S", "--needed", "--noconfirm", "gdm", "accountsservice")
         return "gdm", Path("/etc/gdm/custom.conf")
@@ -123,12 +126,14 @@ def read(p):
 
 
 def build():
-    print("== building EFL, Enlightenment and Terminology", flush=True)
+    print("== building EFL, Enlightenment, Terminology and Tagaini Jisho", flush=True)
     src = HOME / "sources"
     script = HOME / "build_enlightenment.py"
     efl_stamp = digest(src / ".efl-id", script)
-    stamp = digest(src / ".efl-id", src / ".enlightenment-id", src / ".terminology-id", script, HOME / "sit.py")
+    stamp = digest(src / ".efl-id", src / ".enlightenment-id", src / ".terminology-id", src / ".tagainijisho-id",
+                   script, HOME / "sit.py")
     if (os.access(PREFIX / "bin/enlightenment_start", os.X_OK) and os.access(PREFIX / "bin/terminology", os.X_OK)
+            and os.access(PREFIX / "bin/tagainijisho", os.X_OK)
             and read(HOME / ".build-stamp") == stamp):
         print(f"build is up to date ({stamp})", flush=True)
         return
@@ -184,6 +189,7 @@ def install_gdm_session():
         f"export PATH={PREFIX}/bin:$PATH:/snap/bin",
         f'export XDG_DATA_DIRS="{DATA_DIRS}"',
         f'echo "=== enlightenment session start $(date -Is) session={SESSION_ID}" >>"$HOME/wayland.log"',
+        "export EINA_LOG_BACKTRACE=1",
         f'exec {PREFIX}/bin/enlightenment_start -profile standard >>"$HOME/wayland.log" 2>&1', ""]), 0o755)
     desktop = (PREFIX / "share/wayland-sessions/enlightenment-wayland.desktop").read_text()
     desktop = re.sub(r"^TryExec=.*$", "TryExec=/usr/local/bin/rinzai-enlightenment-wayland", desktop, flags=re.M)
@@ -203,6 +209,7 @@ def configure_session(gdm_service):
         f'export XDG_DATA_DIRS="{DATA_DIRS}"',
         "unset DISPLAY WAYLAND_DISPLAY",
         f'echo "=== enlightenment session start $(date -Is) tty=$(tty) session={SESSION_ID}" >>"$HOME/wayland.log"',
+        "export EINA_LOG_BACKTRACE=1",
         f'exec {PREFIX}/bin/enlightenment_start -profile standard >>"$HOME/wayland.log" 2>&1', ""]), 0o755)
     write(HOME / ".bash_profile", "\n".join([
         "[[ -f ~/.bashrc ]] && . ~/.bashrc",
@@ -269,19 +276,40 @@ def danish_profile():
     return dst
 
 
+def install_firefox():
+    """rinzai's Firefox fork, built on the host (build_firefox.py build) and
+    shipped as ~/firefox.tar.xz with its policies."""
+    print("== installing rinzai Firefox", flush=True)
+    tarball, policies = HOME / "firefox.tar.xz", HOME / "firefox-policies.json"
+    if not tarball.is_file() or not policies.is_file():
+        print("WARNING: no Firefox package was shipped; Firefox is not installed", flush=True)
+        return
+    sh("env", f"PREFIX={PREFIX}", f"FIREFOX_POLICIES={policies}", "python3", HOME / "build_firefox.py",
+       "install", tarball)
+    if not os.access(PREFIX / "bin/firefox", os.X_OK):
+        raise ProvisionError("firefox was not installed")
+
+
 def run_sit(profile_dst: Path):
     # After the profile copy: sit.py adds the desktop clock to that e.cfg.
     as_user("python3", HOME / "sit.py")
     for menu in (HOME / ".e/e/applications/menu/favorite.menu", HOME / ".config/menus/applications.menu"):
         text = menu.read_text()
-        for want in ("<Filename>terminology.desktop</Filename>", "<Filename>kitty.desktop</Filename>"):
+        for want in ("<Filename>terminology.desktop</Filename>", "<Filename>tagainijisho.desktop</Filename>"):
             if want not in text:
                 raise ProvisionError(f"{menu} lacks {want}")
-        if not re.search(r"<Filename>(chromium|chromium-browser|chromium_chromium|google-chrome)\.desktop</Filename>", text):
-            raise ProvisionError(f"{menu} lacks Chromium")
+        if "<Filename>firefox.desktop</Filename>" not in text and (PREFIX / "bin/firefox").exists():
+            raise ProvisionError(f"{menu} lacks Firefox")
     out = eet("-d", profile_dst / "e.cfg", "config", "/dev/stdout", stdout=subprocess.PIPE, text=True).stdout
     if '"clock.desk"' not in out:
         raise ProvisionError("sit.py did not add the desktop clock")
+
+
+def remove_chromium_snap():
+    """Earlier rinzai guests had Chromium; Firefox replaced it."""
+    if shutil.which("snap") and sh("snap", "list", "chromium", check=False, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL).returncode == 0:
+        sh("snap", "remove", "--purge", "chromium")
 
 
 def remove_cups_snap():
@@ -302,9 +330,11 @@ def main():
     if GDM_MODE:
         configure_gdm(gdm_conf)
     configure_locale()
+    remove_chromium_snap()
     remove_cups_snap()
     build()
     check_install()
+    install_firefox()
     if GDM_MODE:
         install_gdm_session()
     configure_session(gdm_service)

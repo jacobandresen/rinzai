@@ -57,7 +57,7 @@ class RinzaiDesktop:
             self.qmp_call(lambda q: q.combo("esc"))
         except Exception:
             pass
-        self.guest('pkill -u e -x terminology; pkill -u e -x "chrome|chromium"')
+        self.guest(f"pkill -u e -x terminology; pkill -u e -f '^{self.prefix}/lib/firefox/firefox'")
 
     def e_pid(self) -> str:
         return self.guest_out("pgrep -u e -x enlightenment | head -n1")
@@ -71,11 +71,14 @@ class RinzaiDesktop:
     def no_terminal(self) -> bool:
         return self.guest_ok("! pgrep -u e -x terminology")
 
-    def has_chromium(self) -> bool:
-        return self.guest_ok('pgrep -u e -x "chrome|chromium"')
+    def firefox_pids(self) -> list:
+        return self.guest_out(f"pgrep -u e -f '^{self.prefix}/lib/firefox/firefox' || true").split()
 
-    def no_chromium(self) -> bool:
-        return self.guest_ok('! pgrep -u e -x "chrome|chromium"')
+    def has_firefox(self) -> bool:
+        return bool(self.firefox_pids())
+
+    def no_firefox(self) -> bool:
+        return not self.firefox_pids()
 
     def rinzai_terminal(self) -> bool:
         return self.guest_ok(
@@ -94,11 +97,36 @@ class RinzaiDesktop:
             raise AssertionFailed("cannot decode E's e.cfg")
         return res.stdout
 
-    def open_terminal_via_menu(self, tag: str):
+    MENU = "~/.e/e/applications/menu/favorite.menu"
+    APP_DIRS = "~/.local/share/applications {prefix}/share/applications /usr/share/applications /var/lib/snapd/desktop/applications"
+
+    def menu_labels(self):
+        """(desktop id, label) of the favorites menu in E's on-screen order (by label)."""
+        dirs = self.APP_DIRS.format(prefix=self.prefix)
+        out = self.guest_out(
+            f"for id in $(sed -n 's:.*<Filename>\\(.*\\)</Filename>.*:\\1:p' {self.MENU}); do "
+            f"for d in {dirs}; do f=$d/$id; [ -f \"$f\" ] || continue; "
+            "n=$(sed -n 's/^Name\\[da\\]=//p' \"$f\" | head -n1); "
+            "[ -n \"$n\" ] || n=$(sed -n 's/^Name=//p' \"$f\" | head -n1); "
+            "printf '%s\\t%s\\n' \"$id\" \"$n\"; break; done; done")
+        rows = [l.split("\t", 1) for l in out.splitlines() if "\t" in l]
+        return sorted(rows, key=lambda r: r[1].casefold())
+
+    def open_menu(self, tag: str):
         self.shot(f"{tag}-before-menu")
         self.qmp_call(lambda q: q.click(0.5, 0.45, "right"))
         self.wait_screen_change(10, f"{tag}-before-menu", f"{tag}-menu-open", 0.002)
-        self.qmp_call(lambda q: [q.combo(k) for k in ("down", "down", "down", "ret")])
+
+    def launch_via_menu(self, tag: str, desktop_id: str):
+        ids = [r[0] for r in self.menu_labels()]
+        if desktop_id not in ids:
+            raise AssertionError(f"{desktop_id} is not in the menu: {ids}")
+        self.open_menu(tag)
+        keys = ["down"] * (ids.index(desktop_id) + 1) + ["ret"]
+        self.qmp_call(lambda q: [q.combo(k) for k in keys])
+
+    def open_terminal_via_menu(self, tag: str):
+        self.launch_via_menu(tag, "terminology.desktop")
         self.wait_for(30, "terminology process", self.has_terminal)
         self.wait_for(30, "shell inside terminology", self.terminal_shell_ready)
         self.wait_screen_change(15, f"{tag}-before-menu", f"{tag}-terminal", 0.05)

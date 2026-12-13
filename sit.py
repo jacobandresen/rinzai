@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Rinzai desktop setup for an Enlightenment session (run as the session user).
 
-- limits E's application menu to Terminology, kitty and Chromium (installs
-  kitty if missing); Settings, Logout and Shutdown stay in the main menu,
+- limits E's application menu to Terminology, Firefox and Tagaini Jisho;
+  Settings, Logout and Shutdown stay in the main menu,
 - removes Firefox from the shelf's launcher bar (IBar),
 - puts an analog clock on the desktop (top right),
 - configures HiDPI-friendly, easier-to-read UI and terminal defaults.
@@ -12,12 +12,15 @@ Tunables (environment):
   TEXT_SCALE     relative UI font size in percent, 50..300 (default 125)
   CURSOR_SIZE    base cursor size in px, 16..128 (default 44)
   SHELF_SIZE     base shelf height in px, 24..128 (default 48)
-  TERM_FONT_SIZE kitty/Terminology font size in pt, 8..48 (default 14)
+  TERM_FONT_SIZE Terminology font size in pt, 8..48 (default 14)
   CLOCK_SECONDS  1 shows the clock's second hand (default 0)
   THEME          "solarized-light" (default) or "none" to keep the current colours
   SHELF_GADGETS  gadgets kept on the shelf, space separated, in E's module names
                  (default "start tasks xkbswitch", plus "battery" when the
                  machine has one); "all" leaves the shelf alone
+  KEYBOARD_LAYOUTS xkb layouts the shelf flag cycles through, first is the
+                 default (default "dk jp us"; "name(variant)" for a variant);
+                 "keep" leaves E's layouts alone
   SYSTEM_PREFIX  rinzai's install prefix (default /opt/enlightenment)
 
 Every value is validated before anything is written; a bad one exits 2.
@@ -46,8 +49,6 @@ FONT_CLASSES = (
 ).split()
 FIREFOX_IDS = ("firefox.desktop", "firefox_firefox.desktop", "org.mozilla.firefox.desktop",
                "firefox-esr.desktop")
-CHROMIUM_IDS = ("chromium.desktop", "chromium_chromium.desktop", "chromium-browser.desktop",
-                "google-chrome.desktop")
 # Dirs E's <DefaultAppDirs/> always covers; any other dir gets an explicit
 # <AppDir> (harmless if E would have found it anyway, e.g. a custom XDG_DATA_HOME).
 DEFAULT_DIRS = {str(HOME / ".local/share/applications"),
@@ -90,6 +91,15 @@ class Settings:
         self.print_server = get("PRINT_SERVER", "remove")
         if self.print_server not in ("remove", "keep"):
             die(f"Invalid PRINT_SERVER='{self.print_server}' (expected remove or keep)", 2)
+        layouts = get("KEYBOARD_LAYOUTS", "dk jp us")
+        if layouts == "keep":
+            self.keyboard_layouts = None
+        else:
+            names = layouts.split()
+            if not names or len(names) != len(set(names)) or not all(
+                    re.fullmatch(r"[a-z]{2,3}(\([a-z0-9_-]+\))?", n) for n in names):
+                die(f"Invalid KEYBOARD_LAYOUTS='{layouts}' (expected 'keep' or xkb layouts like 'dk jp us')", 2)
+            self.keyboard_layouts = names
         self.theme = get("THEME", "solarized-light")
         if self.theme not in ("solarized-light", "none"):
             die(f"Invalid THEME='{self.theme}' (expected solarized-light or none)", 2)
@@ -170,19 +180,6 @@ def install_hint(pkg):
     return ""
 
 
-def install_kitty():
-    print("kitty is not installed; installing it", file=sys.stderr)
-    if shutil.which("pacman"):
-        cmd = ["sudo", "pacman", "-S", "--needed", "--noconfirm", "kitty"]
-    elif shutil.which("apt-get"):
-        cmd = ["sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get",
-               "-o", "DPkg::Lock::Timeout=600", "install", "-y", "kitty"]
-    else:
-        die("Unsupported package manager (expected apt-get or pacman); install kitty manually.")
-    if subprocess.run(cmd).returncode != 0:
-        die("Installing kitty failed")
-
-
 def remove_print_server(st):
     """Ubuntu's chromium snap pulls in the cups snap, whose run-cupsd always serves
     IPP on every interface (port 631). Purge it unless PRINT_SERVER=keep."""
@@ -204,16 +201,18 @@ def find_apps():
     term = find_desktop_file("terminology.desktop")
     if not term:
         die("Could not find terminology.desktop (is Terminology installed?)\n" + install_hint("terminology"))
-    chromium = find_desktop_file(*CHROMIUM_IDS)
-    if not chromium:
-        die("Could not find a Chromium desktop entry\n" + install_hint("chromium"))
-    kitty = find_desktop_file("kitty.desktop")
-    if not kitty:
-        install_kitty()
-        kitty = find_desktop_file("kitty.desktop")
-        if not kitty:
-            die("Could not find kitty.desktop after installing kitty")
-    return [term, kitty, chromium]
+    apps = [term]
+    firefox = find_desktop_file("firefox.desktop")
+    if firefox:
+        apps.append(firefox)
+    else:
+        warn("Firefox not found; build and install rinzai's Firefox with build_firefox.py")
+    tagaini = find_desktop_file("tagainijisho.desktop")
+    if tagaini:
+        apps.append(tagaini)
+    else:
+        warn("Tagaini Jisho (Japanese dictionary) not found; build it with build_enlightenment.py")
+    return apps
 
 
 def menu_xml(name, apps):
@@ -454,6 +453,31 @@ def minimal_shelf(text, order):
 NUM = re.compile(r"^(\s*value \"[^\"]+\" \w+: )([^;]+)(;.*)$")
 
 
+def keyboard_layouts(text, names):
+    """Set E's keyboard layouts (the shelf flag cycles through them, first is
+    the default). "name(variant)" picks an xkb variant; the model is kept."""
+    m = re.search(r'( *)group "xkb\.used_layouts" list \{\n(.*?)\n\1\}\n', text, re.S)
+    model = "default"
+    if m:
+        mm = re.search(r'value "model" string: "([^"]*)";', m.group(2))
+        model = mm.group(1) if mm else model
+    ind = m.group(1) if m else "    "
+    body = ""
+    for n in names:
+        name, _, variant = n.partition("(")
+        variant = variant.rstrip(")") or "basic"
+        body += (f'{ind}    group "E_Config_XKB_Layout" struct {{\n'
+                 f'{ind}        value "name" string: "{name}";\n'
+                 f'{ind}        value "model" string: "{model}";\n'
+                 f'{ind}        value "variant" string: "{variant}";\n'
+                 f'{ind}    }}\n')
+    block = f'{ind}group "xkb.used_layouts" list {{\n{body}{ind}}}\n'
+    if m:
+        return text[:m.start()] + block + text[m.end():]
+    first = text.index("\n") + 1
+    return text[:first] + block + text[first:]
+
+
 def setnum(line, value):
     m = NUM.match(line)
     if not m:
@@ -520,27 +544,6 @@ def readability(text, st):
     return "\n".join(out)
 
 
-KITTY_BEGIN, KITTY_END = "# >>> rinzai readability >>>", "# <<< rinzai readability <<<"
-
-
-def setup_kitty(st):
-    conf = CONFIG_HOME / "kitty/kitty.conf"
-    if conf.is_symlink():  # e.g. a dotfiles checkout: edit the target, keep the link
-        conf = Path(os.path.realpath(conf))
-    old = conf.read_text(encoding="utf-8") if conf.is_file() else ""
-    kept, skip = [], False
-    for line in old.splitlines():
-        if line == KITTY_BEGIN:
-            skip = True
-        elif line == KITTY_END:
-            skip = False
-        elif not skip:
-            kept.append(line)
-    new = "".join(l + "\n" for l in kept) + (
-        f"{KITTY_BEGIN}\nfont_size {st.term_font_size}.0\ncursor_beam_thickness 2.5\n"
-        f"cursor_underline_thickness 2.5\nwindow_padding_width 6\n{KITTY_END}\n")
-    if new != old:
-        atomic_write(conf, new, mode_from=conf if conf.exists() else None)
 
 
 def setup_readability(st, cfg_dir):
@@ -551,11 +554,44 @@ def setup_readability(st, cfg_dir):
             recode(term_cfg, lambda t: "\n".join(
                 setnum(l, st.term_font_size) if re.search(r'value "font\.size" int:', l) else l
                 for l in t.split("\n")))
-    setup_kitty(st)
+
+
+# ------------------------------------------------------------------ input method
+def fcitx5_profile():
+    """Mozc as the active input method, the jp keyboard as its fallback.
+    E's xkbswitch starts fcitx5 when jp is picked on the shelf and stops it
+    on any other layout."""
+    return "\n".join([
+        "[Groups/0]", "Name=Default", "Default Layout=jp", "DefaultIM=mozc", "",
+        "[Groups/0/Items/0]", "Name=keyboard-jp", "Layout=", "",
+        "[Groups/0/Items/1]", "Name=mozc", "Layout=", "",
+        "[GroupOrder]", "0=Default", ""])
+
+
+def setup_input_method(st):
+    if st.keyboard_layouts is None or not any(n.startswith("jp") for n in st.keyboard_layouts):
+        return
+    if not shutil.which("fcitx5") or not shutil.which("fcitx5-remote"):
+        warn("fcitx5 is not installed; Japanese text entry needs fcitx5 and fcitx5-mozc. "
+             + install_hint("fcitx5 fcitx5-mozc"))
+        return
+    write_if_changed(CONFIG_HOME / "fcitx5/profile", fcitx5_profile())
+    # fcitx5 keeps one input method per text field: start every field on Mozc
+    write_if_changed(CONFIG_HOME / "fcitx5/config",
+                     "[Behavior]\nActiveByDefault=True\nShareInputState=All\n")
+    # only E starts fcitx5 (on jp); the package's XDG autostart would grab
+    # every key from login on
+    write_if_changed(CONFIG_HOME / "autostart/org.fcitx.Fcitx5.desktop",
+                     "[Desktop Entry]\nType=Application\nName=Fcitx 5\nHidden=true\n")
+    order = HOME / ".e/e/applications/startup/.order"
+    if order.is_file():
+        lines = order.read_text().split()
+        if "org.fcitx.Fcitx5.desktop" in lines:
+            write_if_changed(order, "".join(l + "\n" for l in lines if l != "org.fcitx.Fcitx5.desktop"))
 
 
 # ------------------------------------------------------------------ theme
-# Solarized (Ethan Schoonover), the same values rinzai's kitty and Neovim
+# Solarized (Ethan Schoonover), the same values rinzai's Neovim
 # setups use. Kept here so the repo is self-contained.
 SOLARIZED = {
     "base03": "002b36", "base02": "073642", "base01": "586e75", "base00": "657b83",
@@ -774,7 +810,10 @@ def main():
             setup_clock(cfg_dir, st)
             if st.shelf_gadgets is not None:
                 recode(cfg_dir / "e.cfg", lambda t: minimal_shelf(t, st.shelf_gadgets))
+            if st.keyboard_layouts is not None:
+                recode(cfg_dir / "e.cfg", lambda t: keyboard_layouts(t, st.keyboard_layouts))
     setup_readability(st, cfg_dir)
+    setup_input_method(st)
     setup_theme(st, cfg_dir)
 
     print("Enlightenment application menu now contains:")

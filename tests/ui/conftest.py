@@ -17,7 +17,7 @@ def pytest_configure(config):
 
 @pytest.fixture(scope="session")
 def d(guest, screen, qmp_connect):
-    screen.wait_pointer_ready()  # clicks before the tablet is bound land at 0,0
+    screen.wait_pointer_ready(timeout=90)  # clicks before the tablet is bound land at 0,0
     return RinzaiDesktop(guest, screen, qmp_connect,
                          screen_size=os.environ.get("RINZAI_SCREEN", "1280x800"),
                          prefix=os.environ.get("RINZAI_PREFIX", "/opt/enlightenment"))

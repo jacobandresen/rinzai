@@ -3,7 +3,7 @@
 
 Every test runs the current sit.py in a throwaway HOME with fake desktop
 entries and a restricted PATH (no real sudo/pacman/apt-get), then checks the
-menus, launcher bar, e.cfg (decoded with eet), clock config, kitty and
+menus, launcher bar, e.cfg (decoded with eet), clock config and
 Terminology configs it leaves behind. Needs bash and eet; skipped otherwise.
   python3 tests/test_sit.py
 """
@@ -57,7 +57,7 @@ class SitTests(unittest.TestCase):
             if path:
                 os.symlink(path, self.bin / tool)
         os.symlink(EET, self.bin / "eet")
-        for app in ("terminology", "kitty", "chromium"):
+        for app in ("terminology", "firefox"):
             self.app(app + ".desktop", entry(app.capitalize()))
 
     def tearDown(self):
@@ -129,12 +129,23 @@ class SitTests(unittest.TestCase):
         res = self.ok()
         for path, name in zip(self.menus(), ("Favorites", "Applications")):
             ids, dirs, menu_name = self.menu_ids(path)
-            self.assertEqual(ids, ["terminology.desktop", "kitty.desktop", "chromium.desktop"])
+            self.assertEqual(ids, ["terminology.desktop", "firefox.desktop"])
             self.assertEqual(menu_name, name)
             self.assertEqual(dirs, [str(self.apps)])
         self.assertIn("terminology.desktop", res.stdout)
         self.assertFalse((self.home / ".local").exists())
         self.assertNoTempFiles()
+
+    def test_tagaini_jisho_added_when_installed(self):
+        self.app("tagainijisho.desktop", entry("Tagaini Jisho"), where=self.prefix / "share" / "applications")
+        res = self.ok()
+        for path in self.menus():
+            self.assertEqual(self.menu_ids(path)[0][-1], "tagainijisho.desktop")
+        self.assertNotIn("Tagaini", res.stderr)
+
+    def test_missing_tagaini_jisho_only_warns(self):
+        res = self.ok()
+        self.assertIn("Tagaini Jisho", res.stderr)
 
     def test_menu_is_well_formed_with_xml_special_chars_in_paths(self):
         # The temp dir name contains '&', '<' and '>'; AppDir must be escaped.
@@ -148,11 +159,11 @@ class SitTests(unittest.TestCase):
     def test_prefers_user_then_prefix_then_system_entries(self):
         user_apps = self.home / ".local/share/applications"
         self.app("terminology.desktop", entry("UserTerm"), user_apps)
-        self.app("kitty.desktop", entry("PrefixKitty"), self.prefix / "share/applications")
+        self.app("firefox.desktop", entry("PrefixFirefox"), self.prefix / "share/applications")
         self.ok()
         _, dirs, _ = self.menu_ids(self.menus()[0])
         # ~/.local/share/applications is a default dir; the prefix is not.
-        self.assertEqual(dirs, [str(self.prefix / "share/applications"), str(self.apps)])
+        self.assertEqual(dirs, [str(self.prefix / "share/applications")])
 
     def test_xdg_data_home_and_trailing_slashes(self):
         alt = self.td / "alt home data"
@@ -162,29 +173,25 @@ class SitTests(unittest.TestCase):
         self.assertEqual(dirs, [str(alt / "applications"), str(self.apps)])
 
     def test_hidden_and_nodisplay_entries_are_skipped(self):
+        self.app("firefox.desktop", entry("PrefixFirefox"), self.prefix / "share/applications")
         for flag in ("NoDisplay=true", "Hidden=true", "NoDisplay = TRUE"):
             with self.subTest(flag=flag):
-                self.app("chromium.desktop", entry("Chromium", flag + "\n"))
-                self.app("google-chrome.desktop", entry("Chrome"))
+                self.app("firefox.desktop", entry("Firefox", flag + "\n"), self.home / ".local/share/applications")
                 self.ok()
-                ids, _, _ = self.menu_ids(self.menus()[0])
-                self.assertEqual(ids[2], "google-chrome.desktop")
+                ids, dirs, _ = self.menu_ids(self.menus()[0])
+                self.assertEqual(ids[1], "firefox.desktop")
+                self.assertIn(str(self.prefix / "share/applications"), dirs)
 
     def test_nodisplay_false_is_kept(self):
-        self.app("chromium.desktop", entry("Chromium", "NoDisplay=false\n"))
+        self.app("firefox.desktop", entry("Firefox", "NoDisplay=false\n"))
         self.ok()
-        self.assertEqual(self.menu_ids(self.menus()[0])[0][2], "chromium.desktop")
+        self.assertEqual(self.menu_ids(self.menus()[0])[0][1], "firefox.desktop")
 
-    def test_chromium_fallback_order(self):
-        (self.apps / "chromium.desktop").unlink()
-        snap = self.td / "snapapps"
-        for name in ("chromium-browser.desktop", "google-chrome.desktop"):
-            self.app(name, entry(name))
+    def test_rinzai_firefox_shadows_system_firefox(self):
+        self.app("firefox.desktop", entry("RinzaiFirefox"), self.prefix / "share/applications")
         self.ok()
-        self.assertEqual(self.menu_ids(self.menus()[0])[0][2], "chromium-browser.desktop")
-        (self.apps / "chromium-browser.desktop").unlink()
-        self.ok()
-        self.assertEqual(self.menu_ids(self.menus()[0])[0][2], "google-chrome.desktop")
+        _, dirs, _ = self.menu_ids(self.menus()[0])
+        self.assertCountEqual(dirs, [str(self.prefix / "share/applications"), str(self.apps)])
 
     def test_missing_terminology_fails_without_writing(self):
         (self.apps / "terminology.desktop").unlink()
@@ -193,41 +200,11 @@ class SitTests(unittest.TestCase):
         self.assertIn("terminology.desktop", res.stderr)
         self.assertEqual(self.snapshot(), {})
 
-    def test_missing_chromium_fails_without_writing(self):
-        (self.apps / "chromium.desktop").unlink()
-        res = self.run_sit()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("Chromium", res.stderr)
-        self.assertEqual(self.snapshot(), {})
-
-    def test_missing_kitty_without_package_manager_fails(self):
-        (self.apps / "kitty.desktop").unlink()
-        res = self.run_sit()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("kitty", res.stderr)
-        self.assertEqual(self.snapshot(), {})
-
-    def test_missing_kitty_is_installed_with_pacman(self):
-        (self.apps / "kitty.desktop").unlink()
-        log = self.td / "pm.log"
-        (self.bin / "sudo").write_text('#!/bin/bash\n"$@"\n')
-        (self.bin / "pacman").write_text(
-            f'#!/bin/bash\necho "$*" >>"{log}"\nprintf "[Desktop Entry]\\nName=kitty\\n" >"{self.apps}/kitty.desktop"\n')
-        for f in ("sudo", "pacman"):
-            (self.bin / f).chmod(0o755)
-        self.ok()
-        self.assertEqual(log.read_text().strip(), "-S --needed --noconfirm kitty")
-        self.assertIn("kitty.desktop", self.menu_ids(self.menus()[0])[0])
-
-    def test_failed_kitty_install_reports(self):
-        (self.apps / "kitty.desktop").unlink()
-        (self.bin / "sudo").write_text('#!/bin/bash\n"$@"\n')
-        (self.bin / "apt-get").write_text("#!/bin/bash\nexit 0\n")
-        for f in ("sudo", "apt-get"):
-            (self.bin / f).chmod(0o755)
-        res = self.run_sit()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("after installing kitty", res.stderr)
+    def test_missing_firefox_only_warns(self):
+        (self.apps / "firefox.desktop").unlink()
+        res = self.ok()
+        self.assertIn("build_firefox.py", res.stderr)
+        self.assertEqual(self.menu_ids(self.menus()[0])[0], ["terminology.desktop"])
 
     def fake_snap(self, has_cups=True):
         log = self.td / "snap.log"
@@ -263,7 +240,7 @@ class SitTests(unittest.TestCase):
         self.ok()
         self.menus()[0].write_text("<Menu><Name>Favorites</Name></Menu>")
         self.ok()
-        self.assertEqual(len(self.menu_ids(self.menus()[0])[0]), 3)
+        self.assertEqual(len(self.menu_ids(self.menus()[0])[0]), 2)
 
     # ------------------------------------------------------------- idempotency
     def test_second_run_changes_nothing(self):
@@ -374,7 +351,6 @@ class SitTests(unittest.TestCase):
         self.assertIn('value "cursor_size" int: 64;', cfg)
         self.assertEqual(cfg.count('value "size" int: -150;'), FONT_CLASSES)
         self.assertEqual(cfg.count('value "size" int: -125;'), 0)
-        self.assertIn("font_size 18.0", (self.home / ".config/kitty/kitty.conf").read_text())
 
     def test_large_ui_scale_raises_max(self):
         self.ok(UI_SCALE="6")
@@ -437,13 +413,12 @@ class SitTests(unittest.TestCase):
         self.assertIn('value "cursor_size" int: 44;', self.decode(prof / "default" / "e.cfg"))
         self.assertFalse((prof / "standard").exists())
 
-    def test_without_eet_menus_and_kitty_still_configured(self):
+    def test_without_eet_menus_still_configured(self):
         (self.bin / "eet").unlink()
         res = self.ok()
         self.assertIn("eet not found", res.stderr)
         for path in self.menus():
-            self.assertEqual(len(self.menu_ids(path)[0]), 3)
-        self.assertIn("font_size 14.0", (self.home / ".config/kitty/kitty.conf").read_text())
+            self.assertEqual(len(self.menu_ids(path)[0]), 2)
         self.assertFalse(self.cfg_dir.exists())
 
     def test_without_system_profile_warns(self):
@@ -497,6 +472,67 @@ class SitTests(unittest.TestCase):
         for names in self.shelf_gadgets():
             self.assertEqual(names, ["clock", "tasks"])
         self.assertIn('"clock.desk"', self.ecfg())  # the desktop clock is not a shelf gadget
+
+    def layouts(self):
+        m = re.search(r'group "xkb\.used_layouts" list \{\n(.*?)\n    \}', self.ecfg(), re.S)
+        return re.findall(r'value "name" string: "([^"]*)";\s*value "model" string: "([^"]*)";\s*'
+                          r'value "variant" string: "([^"]*)";', m.group(1)) if m else []
+
+    def test_default_keyboard_layouts_dk_jp_us(self):
+        self.ok()
+        names = [l[0] for l in self.layouts()]
+        self.assertEqual(names, ["dk", "jp", "us"])
+        self.assertEqual({l[1] for l in self.layouts()}, {"default"})  # model kept from the profile
+
+    def test_custom_keyboard_layout_variants(self):
+        self.ok(KEYBOARD_LAYOUTS="us(intl) jp")
+        self.assertEqual([(l[0], l[2]) for l in self.layouts()], [("us", "intl"), ("jp", "basic")])
+
+    def test_keep_keyboard_layouts(self):
+        self.ok(KEYBOARD_LAYOUTS="us")
+        self.ok(KEYBOARD_LAYOUTS="keep")
+        self.assertEqual([l[0] for l in self.layouts()], ["us"])
+
+    def fake_fcitx5(self):
+        for b in ("fcitx5", "fcitx5-remote"):
+            (self.bin / b).write_text("#!/bin/sh\n")
+            (self.bin / b).chmod(0o755)
+
+    def test_fcitx5_profile_mozc_with_jp_keyboard(self):
+        self.fake_fcitx5()
+        self.ok()
+        prof = (self.home / ".config/fcitx5/profile").read_text()
+        self.assertEqual(re.findall(r"^Name=(.*)$", prof, re.M), ["Default", "keyboard-jp", "mozc"])
+        self.assertIn("DefaultIM=mozc", prof)
+        self.assertIn("ActiveByDefault=True", (self.home / ".config/fcitx5/config").read_text())
+        self.assertFalse((self.home / ".e/e/applications/startup/.order").exists())
+        self.assertIn("Hidden=true", (self.home / ".config/autostart/org.fcitx.Fcitx5.desktop").read_text())
+
+    def test_old_fcitx5_autostart_removed(self):
+        self.fake_fcitx5()
+        order = self.home / ".e/e/applications/startup/.order"
+        order.parent.mkdir(parents=True)
+        order.write_text("mine.desktop\norg.fcitx.Fcitx5.desktop\n")
+        self.ok()
+        self.assertEqual(order.read_text(), "mine.desktop\n")
+
+    def test_no_fcitx5_only_warns(self):
+        res = self.ok()
+        self.assertIn("fcitx5", res.stderr)
+        self.assertFalse((self.home / ".config/fcitx5").exists())
+
+    def test_no_japanese_layout_no_input_method(self):
+        self.fake_fcitx5()
+        self.ok(KEYBOARD_LAYOUTS="dk us")
+        self.assertFalse((self.home / ".config/fcitx5").exists())
+
+    def test_invalid_keyboard_layouts_rejected(self):
+        for bad in ("DK", "dk dk", "dk;rm", "de(", " "):
+            with self.subTest(bad=bad):
+                res = self.run_sit(KEYBOARD_LAYOUTS=bad)
+                if bad.strip():
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertEqual(self.snapshot(), {})
 
     def test_invalid_shelf_gadgets_rejected(self):
         for bad in ("Start", "tasks;rm", "../x"):
@@ -574,30 +610,6 @@ class SitTests(unittest.TestCase):
         self.assertIn('value "palette" string: "solarized-light";', self.decode(cfg))
 
     # ------------------------------------------------------------- terminals
-    def test_kitty_conf_preserves_user_settings(self):
-        conf = self.home / ".config/kitty/kitty.conf"
-        conf.parent.mkdir(parents=True)
-        conf.write_text("font_family Hack\nbackground #fdf6e3")  # no trailing newline
-        self.ok()
-        self.ok(TERM_FONT_SIZE=16)
-        text = conf.read_text()
-        self.assertTrue(text.startswith("font_family Hack\nbackground #fdf6e3\n"))
-        self.assertEqual(text.count("# >>> rinzai readability >>>"), 1)
-        self.assertEqual(text.count("font_size"), 1)
-        self.assertIn("font_size 16.0", text)
-
-    def test_kitty_conf_symlink_is_kept(self):
-        real = self.td / "dotfiles" / "kitty.conf"
-        real.parent.mkdir()
-        real.write_text("include theme.conf\n")
-        conf = self.home / ".config/kitty/kitty.conf"
-        conf.parent.mkdir(parents=True)
-        conf.symlink_to(real)
-        self.ok()
-        self.assertTrue(conf.is_symlink(), "sit.py replaced the kitty.conf symlink with a file")
-        self.assertIn("font_size 14.0", real.read_text())
-        self.assertIn("include theme.conf", real.read_text())
-
     def test_terminology_saved_font_size_updated(self):
         tcfg = self.home / ".config/terminology/config/standard/base.cfg"
         tcfg.parent.mkdir(parents=True)

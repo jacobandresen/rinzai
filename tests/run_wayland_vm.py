@@ -134,7 +134,7 @@ def main(argv=None) -> int:
         if not (os.access("/dev/kvm", os.R_OK | os.W_OK)):
             fail("/dev/kvm is not accessible; add yourself to the kvm group or set QEMU_ACCEL=tcg")
 
-    for proj in ("efl", "enlightenment", "terminology"):
+    for proj in ("efl", "enlightenment", "terminology", "tagainijisho"):
         pdir = src_dir / proj
         if subprocess.run(["git", "-C", str(pdir), "rev-parse", "HEAD"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
             fail(f"{pdir} is not a git checkout; run ./build_enlightenment.py first")
@@ -230,6 +230,8 @@ def main(argv=None) -> int:
         for remote, local in (
             ("cat ~/wayland.log", "wayland.log"),
             ("cat ~/.e-log.log", "e-log.log"),
+            ("sed -n '/^eina_btlog << EOF/,/^EOF/{/^eina_btlog/d;/^EOF/q;p}' ~/.e-log.log | "
+             "/opt/enlightenment/bin/eina_btlog 2>&1 || true", "e-btlog.txt"),
             ("cat ~/.e-crashdump.txt", "e-crashdump.txt"),
             ("sudo journalctl -b --no-pager -n 300", "journal.log"),
         ):
@@ -363,7 +365,7 @@ def main(argv=None) -> int:
             log(f"guest Ubuntu {gver} ready")
 
         # Transfer git checkouts & scripts
-        for proj in ("efl", "enlightenment", "terminology"):
+        for proj in ("efl", "enlightenment", "terminology", "tagainijisho"):
             rev = subprocess.check_output(["git", "-C", str(src_dir / proj), "rev-parse", "HEAD"], text=True).strip()
             cur = guest_run(f"cat ~/sources/.{proj}-id 2>/dev/null || true").stdout.strip()
             if cur != rev:
@@ -381,7 +383,17 @@ def main(argv=None) -> int:
                 )
                 tarball.unlink(missing_ok=True)
 
-        to_guest([ROOT / "build_enlightenment.py", ROOT / "sit.py", TESTS / "vm" / "provision.py"], "/home/e/")
+        to_guest([ROOT / "build_enlightenment.py", ROOT / "build_firefox.py", ROOT / "sit.py",
+                  TESTS / "vm" / "provision.py"], "/home/e/")
+        ff_pkg = sorted((ROOT / "build" / "firefox" / "dist").glob("firefox-*.tar.xz"))
+        guest_run("rm -f ~/firefox.tar.xz ~/firefox-policies.json")
+        if ff_pkg:
+            log(f"transferring {ff_pkg[-1].name}")
+            to_guest([ff_pkg[-1]], "/home/e/firefox.tar.xz")
+            to_guest([src_dir / "firefox" / "rinzai" / "policies.json"], "/home/e/firefox-policies.json")
+        else:
+            log("WARNING: no Firefox package in build/firefox/dist (./build_firefox.py build); "
+                "the guest gets no Firefox and its tests fail")
         log(f"provisioning guest (log: {artifacts / 'provision.log'})")
         prov = guest_run(f"sudo env GDM_MODE={1 if gdm_mode else 0} timeout {provision_timeout} python3 ~/provision.py")
         (artifacts / "provision.log").write_text(prov.stdout + prov.stderr, encoding="utf-8")
