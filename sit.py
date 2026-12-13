@@ -16,7 +16,7 @@ Tunables (environment):
   CLOCK_SECONDS  1 shows the clock's second hand (default 0)
   THEME          "solarized-light" (default) or "none" to keep the current colours
   SHELF_GADGETS  gadgets kept on the shelf, space separated, in E's module names
-                 (default "start tasks xkbswitch clock", plus "battery" when the
+                 (default "start tasks xkbswitch", plus "battery" when the
                  machine has one); "all" leaves the shelf alone
   SYSTEM_PREFIX  rinzai's install prefix (default /opt/enlightenment)
 
@@ -111,14 +111,14 @@ class Settings:
 
 
 def default_shelf_gadgets():
-    names = ["start", "tasks", "xkbswitch", "clock"]  # left to right
+    names = ["start", "tasks", "xkbswitch"]  # left to right
     supplies = Path(os.environ.get("RINZAI_POWER_SUPPLY_DIR", "/sys/class/power_supply"))
     try:
         has_battery = any((p / "type").read_text().strip() == "Battery" for p in supplies.iterdir())
     except OSError:
         has_battery = False
     if has_battery:
-        names.insert(3, "battery")
+        names.append("battery")
     return names
 
 

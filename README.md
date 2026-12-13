@@ -28,7 +28,7 @@ written.
 | Setting | Default | Effect |
 |---|---|---|
 | `THEME` | `solarized-light` | palette, base3 wallpaper, Terminology scheme; `none` keeps yours |
-| `SHELF_GADGETS` | `start tasks xkbswitch clock` (+`battery` if present) | shelf gadgets, left to right; `all` keeps E's shelf |
+| `SHELF_GADGETS` | `start tasks xkbswitch` (+`battery` if present) | shelf gadgets, left to right; `all` keeps E's shelf |
 | `UI_SCALE` | `auto` | DPI scaling, or a factor like `2.0` |
 | `TEXT_SCALE` | `125` | UI font size, percent |
 | `CURSOR_SIZE` / `SHELF_SIZE` | `44` / `48` | pixels |

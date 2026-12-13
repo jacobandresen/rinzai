@@ -477,9 +477,9 @@ class SitTests(unittest.TestCase):
         shelves = self.shelf_gadgets()
         self.assertTrue(shelves)
         for names in shelves:
-            self.assertEqual(names, ["start", "tasks", "xkbswitch", "clock"])  # left to right
+            self.assertEqual(names, ["start", "tasks", "xkbswitch"])  # left to right
         seqs = re.findall(r'value "state_info\.seq" int: (\d+);', self.ecfg())
-        self.assertIn("4", seqs)
+        self.assertIn("3", seqs)
 
     def test_battery_kept_when_present(self):
         bat = self.td / "power_supply" / "BAT0"
@@ -487,7 +487,7 @@ class SitTests(unittest.TestCase):
         (bat / "type").write_text("Battery\n")
         self.ok()
         for names in self.shelf_gadgets():
-            self.assertEqual(names, ["start", "tasks", "xkbswitch", "battery", "clock"])
+            self.assertEqual(names, ["start", "tasks", "xkbswitch", "battery"])
 
     def test_custom_and_all_shelf_gadgets(self):
         self.ok(SHELF_GADGETS="all")
